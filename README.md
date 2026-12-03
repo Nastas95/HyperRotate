@@ -1,11 +1,15 @@
-# HyperRotate 1.2.0
+# HyperRotate
 
 HyperRotate is an independent Android utility that displays a floating manual-rotation suggestion when Android auto-rotate is locked. It also offers an optional Shizuku control for Xiaomi/POCO devices that expose the `global hide_gesture_line` setting.
 
 - Application ID: `com.emasideproject.hyperrotate`
+
 - Minimum Android version: Android 8.0 (API 26)
+
 - Compile/target SDK: 35
+
 - Java: 17
+
 - License for original project code: MIT (see `LICENSE`)
 
 The floating rotation glyph is based on the AOSP SystemUI rotation-suggestion vector and retains its Apache-2.0 attribution. The launcher icon is reused from the preceding project at the user's request. See `THIRD_PARTY_NOTICES.md`.
@@ -13,14 +17,24 @@ The floating rotation glyph is based on the AOSP SystemUI rotation-suggestion ve
 ## Features
 
 - Floating manual-rotation button with an AOSP-derived rotation glyph.
+
 - Sensor monitoring only while the display is interactive, the keyguard is unlocked, auto-rotate is disabled, and the required overlay/system-write permissions are available.
+
 - The current pending rotation is rechecked when the foreground activity changes. If an app does not support the proposed display-orientation class, the suggestion is hidden; switching to a compatible app can make the pending suggestion appear without moving the phone again.
+
 - Optional foreground-activity compatibility detection through Android Usage Access.
+
 - Shizuku controls for `hide_gesture_line=1` (hide the navigation pill) and `hide_gesture_line=0` (show it).
+
 - Optional start of the helper after boot and after an app update.
+
 - Battery-optimization and app-settings shortcuts.
 
 ## Permissions and privacy
+
+### Use of AI
+
+Generative AI tools were used as an aid during the development of HyperRotate. The Android app itself does not use AI or machine-learning models at runtime and does not send prompts, usage data, or other app data to an AI service. Its rotation suggestions are produced locally using Android's orientation sensor, system settings, and activity-orientation metadata.
 
 ### Rotation overlay and system settings
 
@@ -28,7 +42,7 @@ Grant **Display over other apps** and **Modify system settings**. HyperRotate us
 
 The navigation-pill controls use Shizuku's UserService to execute the equivalent of:
 
-```sh
+```
 settings put global hide_gesture_line 1
 settings put global hide_gesture_line 0
 ```
@@ -54,8 +68,10 @@ On Android 14+, the service declares the `specialUse` foreground-service type an
 ## Autostart on POCO / HyperOS
 
 1. Enable **Start after reboot** inside HyperRotate.
-2. Grant the overlay and system-write permissions before rebooting.
-3. In Xiaomi/POCO app settings, separately enable **Background autostart** for HyperRotate and set its battery policy to **No restrictions** if available. Xiaomi does not expose a stable public API for reading or changing its proprietary autostart toggle; the app-settings shortcut opens HyperRotate's Android app-info page as a starting point.
+
+1. Grant the overlay and system-write permissions before rebooting.
+
+1. In Xiaomi/POCO app settings, separately enable **Background autostart** for HyperRotate and set its battery policy to **No restrictions** if available. Xiaomi does not expose a stable public API for reading or changing its proprietary autostart toggle; the app-settings shortcut opens HyperRotate's Android app-info page as a starting point.
 
 The service starts after boot even if Auto-rotate is currently on. It remains ready but keeps the orientation sensor disabled until the user turns Auto-rotate off. This allows later changes to the system rotation-lock setting to be detected without requiring another app launch. The receiver also attempts a restart after an app update. Android does not allow an app to restart itself after the user force-stops it; open HyperRotate manually to start it again.
 
@@ -65,13 +81,13 @@ The autostart switch is only a request to start after boot. It cannot guarantee 
 
 Requirements: JDK 17+, Android SDK 35, accepted SDK licences. The Gradle wrapper uses Gradle 8.9 and Android Gradle Plugin 8.7.3.
 
-```sh
+```
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
 The debug APK is written to:
 
-```text
+```
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -84,13 +100,16 @@ The workflow at `.github/workflows/android-release.yml` runs tests, builds a sig
 Create a dedicated Android release keystore and keep a secure backup. Never commit the keystore or its passwords. Add these repository **Actions secrets** under **Settings → Secrets and variables → Actions**:
 
 - `ANDROID_KEYSTORE_BASE64`: base64-encoded keystore file. On Linux use `base64 -w 0 hyperrotate-release.jks`; on macOS use `base64 hyperrotate-release.jks | tr -d '\n'`.
+
 - `ANDROID_KEYSTORE_PASSWORD`: keystore password.
+
 - `ANDROID_KEY_ALIAS`: key alias.
+
 - `ANDROID_KEY_PASSWORD`: key password.
 
 Keep using the same keystore for every update; Android rejects updates signed with a different key. After adding the secrets, push a version tag:
 
-```sh
+```
 git tag v1.2.0
 git push origin v1.2.0
 ```
@@ -100,12 +119,19 @@ The workflow publishes `app-release.apk`. When updating the app version in `app/
 ## Testing checklist for a POCO / HyperOS device
 
 - Grant overlay and system-write permissions; turn off Auto-rotate and start the helper.
+
 - Verify a suggestion appears when rotating inside an app that allows the target orientation.
+
 - Verify it is hidden for a fixed portrait/landscape activity when Usage Access is enabled.
+
 - Verify `sensorPortrait` and `sensorLandscape` activities allow suggestions only within their matching orientation class.
+
 - Switch from a restrictive app to a compatible app while holding the phone in the new orientation; the pending suggestion should appear without another movement.
+
 - Hide the navigation pill through Shizuku and verify the suggestion remains visible.
+
 - Enable HyperRotate autostart and Background autostart, then test a full reboot.
+
 - Test after revoking Usage Access, overlay permission, and system-write permission.
 
 No APK is included in this source archive. Build and device-level validation are separate steps.
