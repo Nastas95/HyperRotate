@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 (versionCode 5)
+
+- Rebuilt foreground activity monitoring and rotation decision flow.
+- Require Usage Access and a resolved foreground activity; hide suggestions for unknown, unresolved, or declared-incompatible orientations.
+- Poll foreground activity events more frequently and recheck pending rotation proposals on activity changes.
+- Log and retry transient `WindowManager.addView()` failures.
+- Preserve the existing interface, app identity, launcher icon, navigation-pill Shizuku controls, and rotation glyph styling.
+
 ## 1.2.0 (versionCode 4)
 
 - Reworked foreground activity tracking to consume UsageEvents incrementally on a worker thread instead of repeatedly scanning a 15-minute history on the main thread.

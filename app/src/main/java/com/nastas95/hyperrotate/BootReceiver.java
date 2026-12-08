@@ -1,4 +1,4 @@
-package com.emasideproject.hyperrotate;
+package com.nastas95.hyperrotate;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -26,7 +26,8 @@ public final class BootReceiver extends BroadcastReceiver {
         boolean enabled = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .getBoolean(KEY_AUTOSTART, false);
         if (!enabled || !Settings.canDrawOverlays(context)
-                || !Settings.System.canWrite(context)) {
+                || !Settings.System.canWrite(context)
+                || !RotationCompatibility.hasUsageAccess(context)) {
             return;
         }
 

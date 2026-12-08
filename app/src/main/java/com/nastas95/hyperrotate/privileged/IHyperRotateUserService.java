@@ -1,4 +1,4 @@
-package com.emasideproject.hyperrotate.privileged;
+package com.nastas95.hyperrotate.privileged;
 
 import android.os.Binder;
 import android.os.IBinder;
@@ -9,13 +9,17 @@ import android.os.RemoteException;
 public interface IHyperRotateUserService extends IInterface {
     int setGestureLineHidden(int hidden) throws RemoteException;
     String getGestureLineSetting() throws RemoteException;
+    int grantCoreAccess(String packageName) throws RemoteException;
+    int whitelistBatteryApp(String packageName) throws RemoteException;
     void destroy() throws RemoteException;
 
     abstract class Stub extends Binder implements IHyperRotateUserService {
         private static final String DESCRIPTOR =
-                "com.emasideproject.hyperrotate.privileged.IHyperRotateUserService";
+                "com.nastas95.hyperrotate.privileged.IHyperRotateUserService";
         static final int TRANSACTION_setGestureLineHidden = 1;
         static final int TRANSACTION_getGestureLineSetting = 2;
+        static final int TRANSACTION_grantCoreAccess = 3;
+        static final int TRANSACTION_whitelistBatteryApp = 4;
         static final int TRANSACTION_destroy = 16777114;
 
         public Stub() {
@@ -56,6 +60,18 @@ public interface IHyperRotateUserService extends IInterface {
                     String value = getGestureLineSetting();
                     reply.writeNoException();
                     reply.writeString(value);
+                    return true;
+                case TRANSACTION_grantCoreAccess:
+                    data.enforceInterface(DESCRIPTOR);
+                    int failures = grantCoreAccess(data.readString());
+                    reply.writeNoException();
+                    reply.writeInt(failures);
+                    return true;
+                case TRANSACTION_whitelistBatteryApp:
+                    data.enforceInterface(DESCRIPTOR);
+                    int batteryResult = whitelistBatteryApp(data.readString());
+                    reply.writeNoException();
+                    reply.writeInt(batteryResult);
                     return true;
                 case TRANSACTION_destroy:
                     data.enforceInterface(DESCRIPTOR);
@@ -104,6 +120,38 @@ public interface IHyperRotateUserService extends IInterface {
                     remote.transact(TRANSACTION_getGestureLineSetting, data, reply, 0);
                     reply.readException();
                     return reply.readString();
+                } finally {
+                    reply.recycle();
+                    data.recycle();
+                }
+            }
+
+            @Override
+            public int grantCoreAccess(String packageName) throws RemoteException {
+                Parcel data = Parcel.obtain();
+                Parcel reply = Parcel.obtain();
+                try {
+                    data.writeInterfaceToken(DESCRIPTOR);
+                    data.writeString(packageName);
+                    remote.transact(TRANSACTION_grantCoreAccess, data, reply, 0);
+                    reply.readException();
+                    return reply.readInt();
+                } finally {
+                    reply.recycle();
+                    data.recycle();
+                }
+            }
+
+            @Override
+            public int whitelistBatteryApp(String packageName) throws RemoteException {
+                Parcel data = Parcel.obtain();
+                Parcel reply = Parcel.obtain();
+                try {
+                    data.writeInterfaceToken(DESCRIPTOR);
+                    data.writeString(packageName);
+                    remote.transact(TRANSACTION_whitelistBatteryApp, data, reply, 0);
+                    reply.readException();
+                    return reply.readInt();
                 } finally {
                     reply.recycle();
                     data.recycle();

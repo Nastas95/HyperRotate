@@ -1,4 +1,4 @@
-package com.emasideproject.hyperrotate;
+package com.nastas95.hyperrotate;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -61,7 +61,6 @@ public final class RotationCompatibilityTest {
         int[] flexible = {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
                 ActivityInfo.SCREEN_ORIENTATION_USER,
-                ActivityInfo.SCREEN_ORIENTATION_BEHIND,
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR,
                 ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR,
                 ActivityInfo.SCREEN_ORIENTATION_FULL_USER
@@ -71,5 +70,14 @@ public final class RotationCompatibilityTest {
                 assertTrue(RotationCompatibility.isTargetAllowed(orientation, target, true));
             }
         }
+    }
+
+    @Test
+    public void inheritedAndUnknownOrientationsFailClosed() {
+        assertFalse(RotationCompatibility.isTargetAllowed(
+                ActivityInfo.SCREEN_ORIENTATION_BEHIND, 1, true));
+        assertFalse(RotationCompatibility.isTargetAllowed(Integer.MIN_VALUE, 1, true));
+        assertFalse(RotationCompatibility.isTargetAllowed(
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, -1, true));
     }
 }

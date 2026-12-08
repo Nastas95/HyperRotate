@@ -1,4 +1,4 @@
-package com.emasideproject.hyperrotate.privileged;
+package com.nastas95.hyperrotate.privileged;
 
 import android.os.RemoteException;
 
@@ -9,7 +9,10 @@ import java.nio.charset.StandardCharsets;
 
 public final class PrivilegedUserService extends IHyperRotateUserService.Stub {
     private static final String SETTINGS = "/system/bin/settings";
+    private static final String APPOPS = "/system/bin/appops";
+    private static final String CMD = "/system/bin/cmd";
     private static final String SETTING_NAME = "hide_gesture_line";
+    private static final String APP_PACKAGE = "com.nastas95.hyperrotate";
 
     @Override
     public int setGestureLineHidden(int hidden) throws RemoteException {
@@ -31,6 +34,49 @@ public final class PrivilegedUserService extends IHyperRotateUserService.Stub {
             if (process != null) process.destroy();
             if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
             return "ERROR";
+        }
+    }
+
+    @Override
+    public int grantCoreAccess(String packageName) throws RemoteException {
+        if (!APP_PACKAGE.equals(packageName)) return 7;
+        String[] operations = {"SYSTEM_ALERT_WINDOW", "WRITE_SETTINGS", "GET_USAGE_STATS"};
+        int failures = 0;
+        for (int i = 0; i < operations.length; i++) {
+            if (runAppOps(packageName, operations[i]) != 0) failures |= (1 << i);
+        }
+        return failures;
+    }
+
+    @Override
+    public int whitelistBatteryApp(String packageName) throws RemoteException {
+        if (!APP_PACKAGE.equals(packageName)) return 1;
+        Process process = null;
+        try {
+            process = new ProcessBuilder(CMD, "deviceidle", "whitelist", "+" + packageName)
+                    .redirectErrorStream(true)
+                    .start();
+            readOutput(process);
+            return process.waitFor();
+        } catch (IOException | InterruptedException exception) {
+            if (process != null) process.destroy();
+            if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
+            return 1;
+        }
+    }
+
+    private int runAppOps(String packageName, String operation) {
+        Process process = null;
+        try {
+            process = new ProcessBuilder(APPOPS, "set", packageName, operation, "allow")
+                    .redirectErrorStream(true)
+                    .start();
+            readOutput(process);
+            return process.waitFor();
+        } catch (IOException | InterruptedException exception) {
+            if (process != null) process.destroy();
+            if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
+            return 1;
         }
     }
 

@@ -1,4 +1,4 @@
-package com.emasideproject.hyperrotate;
+package com.nastas95.hyperrotate;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -7,6 +7,7 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.util.Log;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -19,7 +20,8 @@ import android.widget.ImageView;
 import com.google.android.material.color.MaterialColors;
 
 public final class RotationOverlay {
-    private static final int BASE_TIMEOUT_MS = 5_000;
+    private static final String TAG = "HyperRotateOverlay";
+    private static final int BASE_TIMEOUT_MS = 3_000;
     private final Context context;
     private final WindowManager windowManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -42,8 +44,8 @@ public final class RotationOverlay {
     }
 
     @SuppressLint("RtlHardcoded")
-    public void show(int currentRotation, int targetRotation) {
-        if (targetRotation < 0 || targetRotation > 3) return;
+    public boolean show(int currentRotation, int targetRotation) {
+        if (targetRotation < 0 || targetRotation > 3) return false;
         if (button == null) createButton();
         animationGeneration++;
         button.animate().cancel();
@@ -77,9 +79,10 @@ public final class RotationOverlay {
         params.setTitle("HyperRotate suggestion");
         try {
             windowManager.addView(button, params);
-        } catch (WindowManager.BadTokenException | SecurityException exception) {
+        } catch (RuntimeException exception) {
             suggestedRotation = -1;
-            return;
+            Log.e(TAG, "WindowManager refused the rotation suggestion overlay", exception);
+            return false;
         }
 
         button.setAlpha(0f);
@@ -89,6 +92,7 @@ public final class RotationOverlay {
         icon.animate().rotation(iconRotation).setDuration(380).start();
         handler.removeCallbacks(hideRunnable);
         handler.postDelayed(hideRunnable, recommendedTimeout());
+        return true;
     }
 
     public void hide() {

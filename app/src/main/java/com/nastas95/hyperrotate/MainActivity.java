@@ -1,4 +1,4 @@
-package com.emasideproject.hyperrotate;
+package com.nastas95.hyperrotate;
 
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 
@@ -18,6 +18,7 @@ import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.content.ContextCompat;
@@ -25,9 +26,10 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
-import com.emasideproject.hyperrotate.privileged.IHyperRotateUserService;
-import com.emasideproject.hyperrotate.privileged.PrivilegedUserService;
+import com.nastas95.hyperrotate.privileged.IHyperRotateUserService;
+import com.nastas95.hyperrotate.privileged.PrivilegedUserService;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.color.DynamicColors;
 import com.google.android.material.color.MaterialColors;
@@ -48,21 +50,30 @@ public final class MainActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> writeSettingsLauncher;
     private ActivityResultLauncher<Intent> batterySettingsLauncher;
     private MaterialButton serviceButton;
+    private MaterialButton moreSettingsButton;
     private MaterialTextView serviceStatus;
     private MaterialTextView rotationStatus;
     private MaterialTextView shizukuStatus;
     private MaterialTextView pillStatus;
     private MaterialTextView usageAccessHelp;
+    private MaterialTextView permissionsStatus;
     private MaterialButton overlayPermissionButton;
     private MaterialButton writePermissionButton;
     private MaterialButton usageAccessButton;
     private MaterialButton batteryButton;
     private MaterialButton appSettingsButton;
     private SwitchCompat autostartSwitch;
+    private MaterialCardView permissionsCard;
+    private MaterialCardView pillCard;
+    private LinearLayout manualSetup;
+    private LinearLayout contentRoot;
     private Shizuku.UserServiceArgs userServiceArgs;
     private IHyperRotateUserService userService;
     private boolean userServiceBinding;
     private int pendingHiddenValue = -1;
+    private boolean pendingAccessSetup;
+    private boolean pendingEnableService;
+    private boolean pendingBatteryWhitelist;
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener =
             () -> runOnUiThread(this::refreshShizukuStatus);
@@ -74,11 +85,22 @@ public final class MainActivity extends AppCompatActivity {
     private final Shizuku.OnRequestPermissionResultListener permissionResultListener =
             (requestCode, grantResult) -> {
                 if (requestCode != SHIZUKU_PERMISSION_REQUEST) return;
-                if (grantResult == PERMISSION_GRANTED && pendingHiddenValue >= 0) {
+                if (grantResult == PERMISSION_GRANTED
+                        && (pendingHiddenValue >= 0 || pendingAccessSetup
+                        || pendingEnableService || pendingBatteryWhitelist)) {
                     bindPrivilegedService();
                 } else {
                     pendingHiddenValue = -1;
-                    runOnUiThread(() -> toast(R.string.shizuku_permission_denied));
+                    pendingAccessSetup = false;
+                    boolean enable = pendingEnableService;
+                    boolean battery = pendingBatteryWhitelist;
+                    pendingEnableService = false;
+                    pendingBatteryWhitelist = false;
+                    runOnUiThread(() -> {
+                        toast(R.string.shizuku_permission_denied);
+                        if (enable) showManualEnableDialog();
+                        if (battery) showBatteryFallbackDialog();
+                    });
                 }
             };
 
@@ -87,7 +109,10 @@ public final class MainActivity extends AppCompatActivity {
         public void onServiceConnected(ComponentName name, IBinder binder) {
             userService = IHyperRotateUserService.Stub.asInterface(binder);
             userServiceBinding = false;
-            if (pendingHiddenValue >= 0) executePillChange();
+            if (pendingEnableService) executeEnableSetup();
+            else if (pendingBatteryWhitelist) executeBatteryWhitelist();
+            else if (pendingAccessSetup) executeAccessSetup();
+            else if (pendingHiddenValue >= 0) executePillChange();
         }
 
         @Override
@@ -134,8 +159,9 @@ public final class MainActivity extends AppCompatActivity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout content = new LinearLayout(this);
+        contentRoot = content;
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(20), dp(20), dp(24));
+        content.setPadding(dp(20), dp(18), dp(20), dp(28));
         scroll.addView(content);
         ViewCompat.setOnApplyWindowInsetsListener(scroll, (view, insets) -> {
             androidx.core.graphics.Insets bars = insets.getInsets(
@@ -155,16 +181,19 @@ public final class MainActivity extends AppCompatActivity {
         header.addView(appIcon, iconParams);
         LinearLayout titleBlock = new LinearLayout(this);
         titleBlock.setOrientation(LinearLayout.VERTICAL);
-        MaterialTextView title = text(getString(R.string.app_name), 26, true);
+        MaterialTextView title = text(getString(R.string.app_name), 30, true);
         titleBlock.addView(title, matchWrap());
-        MaterialTextView tagline = text(getString(R.string.tagline), 14, false);
-        tagline.setAlpha(0.72f);
-        titleBlock.addView(tagline, matchWrap());
         header.addView(titleBlock, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        moreSettingsButton = button(R.string.hamburger_label);
+        moreSettingsButton.setContentDescription(getString(R.string.more_settings));
+        moreSettingsButton.setMinWidth(dp(48));
+        header.addView(moreSettingsButton, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)));
+        moreSettingsButton.setOnClickListener(view -> showMoreSettings());
         content.addView(header, matchWrap());
 
-        LinearLayout rotation = section(content, R.string.rotation_section);
+        LinearLayout rotation = section(content, R.string.rotation_section, true);
         serviceStatus = text("", 14, false);
         rotation.addView(serviceStatus, matchWrap());
         rotationStatus = text("", 14, false);
@@ -178,94 +207,89 @@ public final class MainActivity extends AppCompatActivity {
         serviceButton.setOnClickListener(view -> toggleRotationService());
 
         LinearLayout permissions = section(content, R.string.permissions_section);
+        manualSetup = new LinearLayout(this);
+        manualSetup.setOrientation(LinearLayout.VERTICAL);
+        MaterialTextView manualTitle = text(getString(R.string.manual_permissions_title), 14, true);
+        LinearLayout.LayoutParams manualTitleParams = matchWrap();
+        manualTitleParams.topMargin = dp(4);
+        manualSetup.addView(manualTitle, manualTitleParams);
         overlayPermissionButton = button(R.string.overlay_permission);
         writePermissionButton = button(R.string.write_permission);
         usageAccessButton = button(R.string.usage_access_permission);
-        addButton(permissions, overlayPermissionButton);
-        addButton(permissions, writePermissionButton);
-        addButton(permissions, usageAccessButton);
+        addButton(manualSetup, overlayPermissionButton);
+        addButton(manualSetup, writePermissionButton);
+        addButton(manualSetup, usageAccessButton);
         overlayPermissionButton.setOnClickListener(view -> requestOverlayPermission());
         writePermissionButton.setOnClickListener(view -> requestWritePermission());
         usageAccessButton.setOnClickListener(view -> openUsageAccessSettings());
-        usageAccessHelp = text(getString(R.string.usage_access_unset), 13, false);
-        usageAccessHelp.setAlpha(0.76f);
-        LinearLayout.LayoutParams usageHelpParams = matchWrap();
-        usageHelpParams.topMargin = dp(7);
-        permissions.addView(usageAccessHelp, usageHelpParams);
+        permissions.addView(manualSetup, matchWrap());
+        permissionsStatus = text("", 14, false);
+        permissionsStatus.setVisibility(View.GONE);
+        permissions.addView(permissionsStatus, matchWrap());
 
         LinearLayout pill = section(content, R.string.shizuku_section);
-        pillStatus = text("", 14, false);
-        pill.addView(pillStatus, matchWrap());
-        shizukuStatus = text("", 14, false);
-        LinearLayout.LayoutParams shizukuStatusParams = matchWrap();
-        shizukuStatusParams.topMargin = dp(6);
-        pill.addView(shizukuStatus, shizukuStatusParams);
-        MaterialButton hidePill = button(R.string.hide_pill);
+        LinearLayout pillActions = new LinearLayout(this);
+        pillActions.setOrientation(LinearLayout.HORIZONTAL);
+        pillActions.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        MaterialButton hidePill = primaryButton(R.string.hide_pill);
         MaterialButton showPill = button(R.string.show_pill);
-        addButton(pill, hidePill);
-        addButton(pill, showPill);
+        LinearLayout.LayoutParams pillButtonParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        pillButtonParams.topMargin = dp(10);
+        pillButtonParams.bottomMargin = dp(5);
+        pillButtonParams.setMarginEnd(dp(8));
+        pillActions.addView(hidePill, pillButtonParams);
+        LinearLayout.LayoutParams showParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        showParams.topMargin = dp(10);
+        showParams.bottomMargin = dp(5);
+        pillActions.addView(showPill, showParams);
+        pill.addView(pillActions, matchWrap());
         hidePill.setOnClickListener(view -> requestPillChange(1));
         showPill.setOnClickListener(view -> requestPillChange(0));
-        MaterialTextView shizukuHelp = text(getString(R.string.shizuku_help), 13, false);
-        shizukuHelp.setAlpha(0.76f);
-        LinearLayout.LayoutParams helpParams = matchWrap();
-        helpParams.topMargin = dp(10);
-        pill.addView(shizukuHelp, helpParams);
         MaterialButton getShizuku = button(R.string.open_shizuku);
         addButton(pill, getShizuku);
         getShizuku.setOnClickListener(view -> openShizukuDownload());
 
-        LinearLayout background = section(content, R.string.battery_section);
-        batteryButton = button(R.string.battery_button);
-        addButton(background, batteryButton);
-        batteryButton.setOnClickListener(view -> openBatterySettings());
-        MaterialTextView batteryCaveat = text(getString(R.string.battery_caveat), 13, false);
-        batteryCaveat.setAlpha(0.76f);
-        LinearLayout.LayoutParams caveatParams = matchWrap();
-        caveatParams.topMargin = dp(7);
-        background.addView(batteryCaveat, caveatParams);
         autostartSwitch = new SwitchCompat(this);
         autostartSwitch.setText(R.string.autostart_title);
         autostartSwitch.setTextSize(15);
         autostartSwitch.setChecked(getPreferences().getBoolean(KEY_AUTOSTART, false));
         LinearLayout.LayoutParams switchParams = matchWrap();
         switchParams.topMargin = dp(14);
-        background.addView(autostartSwitch, switchParams);
+        pill.addView(autostartSwitch, switchParams);
         autostartSwitch.setOnCheckedChangeListener((buttonView, checked) ->
                 getPreferences().edit().putBoolean(KEY_AUTOSTART, checked).apply());
-        MaterialTextView autostartHelp = text(getString(R.string.autostart_summary), 13, false);
-        autostartHelp.setAlpha(0.76f);
-        background.addView(autostartHelp, matchWrap());
-        MaterialTextView hyperOsHelp = text(getString(R.string.hyperos_help), 13, false);
-        hyperOsHelp.setAlpha(0.76f);
-        LinearLayout.LayoutParams hyperOsParams = matchWrap();
-        hyperOsParams.topMargin = dp(10);
-        background.addView(hyperOsHelp, hyperOsParams);
-        appSettingsButton = button(R.string.open_app_settings);
-        addButton(background, appSettingsButton);
-        appSettingsButton.setOnClickListener(view -> openAppDetailsSettings());
 
         return scroll;
     }
 
     private LinearLayout section(LinearLayout parent, int titleResource) {
+        return section(parent, titleResource, false);
+    }
+
+    private LinearLayout section(LinearLayout parent, int titleResource, boolean prominent) {
         MaterialCardView card = new MaterialCardView(this);
-        card.setRadius(dp(18));
+        card.setRadius(dp(24));
         card.setCardElevation(0);
         card.setStrokeWidth(dp(1));
         card.setStrokeColor(MaterialColors.getColor(this,
                 com.google.android.material.R.attr.colorOutlineVariant, 0x33000000));
         card.setCardBackgroundColor(MaterialColors.getColor(this,
-                com.google.android.material.R.attr.colorSurfaceContainerLow, 0xFFF5F3FA));
+                prominent ? com.google.android.material.R.attr.colorPrimaryContainer
+                        : com.google.android.material.R.attr.colorSurfaceContainerLow,
+                prominent ? 0xFFEADDFF : 0xFFF5F3FA));
         LinearLayout inside = new LinearLayout(this);
         inside.setOrientation(LinearLayout.VERTICAL);
-        inside.setPadding(dp(16), dp(14), dp(16), dp(15));
-        MaterialTextView heading = text(getString(titleResource), 18, true);
+        inside.setPadding(dp(18), dp(18), dp(18), dp(18));
+        MaterialTextView heading = text(getString(titleResource), 17, true);
         inside.addView(heading, matchWrap());
         card.addView(inside);
         LinearLayout.LayoutParams params = matchWrap();
-        params.topMargin = dp(12);
+        params.topMargin = dp(14);
         parent.addView(card, params);
+        if (titleResource == R.string.permissions_section) permissionsCard = card;
+        if (titleResource == R.string.shizuku_section) pillCard = card;
         return inside;
     }
 
@@ -311,6 +335,69 @@ public final class MainActivity extends AppCompatActivity {
             refreshStateLater();
             return;
         }
+        if (!coreAccessGranted()) {
+            showAccessConfirmation();
+        } else {
+            startRotationServiceNow();
+        }
+    }
+
+    private void showAccessConfirmation() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.access_confirmation_title)
+                .setMessage(R.string.access_confirmation_message)
+                .setNegativeButton(R.string.not_now, null)
+                .setPositiveButton(R.string.proceed, (dialog, which) -> {
+                    openShizukuApp();
+                    new android.os.Handler(getMainLooper()).postDelayed(
+                            this::enableRotationService, 900);
+                })
+                .show();
+    }
+
+    private void enableRotationService() {
+        try {
+            if (!Shizuku.pingBinder() || Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
+                showShizukuUnavailableDialog();
+                return;
+            }
+            pendingEnableService = true;
+            pendingHiddenValue = 1;
+            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
+                bindPrivilegedService();
+            } else {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
+                toast(R.string.shizuku_permission_required);
+            }
+        } catch (Throwable exception) {
+            pendingEnableService = false;
+            pendingHiddenValue = -1;
+            showShizukuUnavailableDialog();
+        }
+    }
+
+    private void showShizukuUnavailableDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.enable_without_shizuku_title)
+                .setMessage(R.string.enable_without_shizuku_message)
+                .setNegativeButton(R.string.not_now, null)
+                .setNeutralButton(R.string.open_shizuku, (dialog, which) -> openShizukuDownload())
+                .setPositiveButton(R.string.continue_manually,
+                        (dialog, which) -> continueEnableManually())
+                .show();
+    }
+
+    private void showManualEnableDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.manual_enable_title)
+                .setMessage(R.string.manual_enable_message)
+                .setNegativeButton(R.string.not_now, null)
+                .setPositiveButton(R.string.continue_manually,
+                        (dialog, which) -> continueEnableManually())
+                .show();
+    }
+
+    private void continueEnableManually() {
         if (!Settings.canDrawOverlays(this)) {
             requestOverlayPermission();
             return;
@@ -319,11 +406,30 @@ public final class MainActivity extends AppCompatActivity {
             requestWritePermission();
             return;
         }
+        if (!hasUsageAccess()) {
+            toast(R.string.usage_access_required);
+            openUsageAccessSettings();
+            return;
+        }
         if (Settings.System.getInt(getContentResolver(),
                 Settings.System.ACCELEROMETER_ROTATION, 1) != 0) {
             toast(R.string.rotation_lock_off);
             return;
         }
+        startRotationServiceNow();
+    }
+
+    private void openShizukuApp() {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(
+                    "moe.shizuku.privileged.api");
+            if (launch != null) startActivity(launch);
+        } catch (RuntimeException ignored) {
+            // The normal Shizuku availability checks below provide the fallback dialog.
+        }
+    }
+
+    private void startRotationServiceNow() {
         try {
             ContextCompat.startForegroundService(this,
                     new Intent(this, RotationService.class).setAction(RotationService.ACTION_START));
@@ -331,6 +437,59 @@ public final class MainActivity extends AppCompatActivity {
         } catch (RuntimeException exception) {
             toast(R.string.operation_failed);
         }
+    }
+
+    private void executeEnableSetup() {
+        if (!pendingEnableService || userService == null) return;
+        pendingEnableService = false;
+        pendingHiddenValue = -1;
+        IHyperRotateUserService service = userService;
+        worker.execute(() -> {
+            int appOpsFailures;
+            int pillResult;
+            String pillValue;
+            int batteryResult;
+            try {
+                appOpsFailures = service.grantCoreAccess(getPackageName());
+                pillResult = service.setGestureLineHidden(1);
+                pillValue = service.getGestureLineSetting();
+                batteryResult = service.whitelistBatteryApp(getPackageName());
+            } catch (Exception exception) {
+                appOpsFailures = 7;
+                pillResult = 1;
+                pillValue = "ERROR";
+                batteryResult = 1;
+            }
+            final int failures = appOpsFailures;
+            final int pillExit = pillResult;
+            final String currentPill = pillValue;
+            final int batteryExit = batteryResult;
+            runOnUiThread(() -> {
+                updatePillStatus(currentPill);
+                refreshState();
+                if (pillExit != 0) {
+                    new AlertDialog.Builder(this)
+                            .setTitle(R.string.pill_change_failed_title)
+                            .setMessage(R.string.pill_change_failed_message)
+                            .setNegativeButton(R.string.not_now, null)
+                            .setPositiveButton(R.string.continue_manually,
+                                    (dialog, which) -> continueEnableManually())
+                            .show();
+                } else if (failures != 0 && !coreAccessGranted()) {
+                    showManualEnableDialog();
+                } else {
+                    if (batteryExit != 0 && !isBatteryExempt()) {
+                        showBatteryFallbackDialog();
+                    } else {
+                        startRotationServiceNow();
+                    }
+                }
+            });
+        });
+    }
+
+    private boolean coreAccessGranted() {
+        return Settings.canDrawOverlays(this) && Settings.System.canWrite(this) && hasUsageAccess();
     }
 
     private void requestOverlayPermission() {
@@ -364,11 +523,6 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void openBatterySettings() {
-        PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
-        if (powerManager != null && powerManager.isIgnoringBatteryOptimizations(getPackageName())) {
-            toast(R.string.battery_exempt);
-            return;
-        }
         try {
             Intent request = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:" + getPackageName()));
@@ -379,6 +533,94 @@ public final class MainActivity extends AppCompatActivity {
             } catch (RuntimeException ignored) {
                 toast(R.string.operation_failed);
             }
+        }
+    }
+
+    private void showMoreSettings() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(18), dp(24), dp(24));
+
+        MaterialButton githubButton = primaryButton(R.string.open_github);
+        LinearLayout.LayoutParams githubParams = matchWrap();
+        githubParams.topMargin = dp(18);
+        panel.addView(githubButton, githubParams);
+        githubButton.setOnClickListener(view -> openGithub());
+
+        BottomSheetDialog dialog = new BottomSheetDialog(this);
+        dialog.setContentView(panel);
+        dialog.show();
+    }
+
+    private void openGithub() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(getString(R.string.github_url))));
+        } catch (RuntimeException exception) {
+            toast(R.string.operation_failed);
+        }
+    }
+
+    private void requestBatteryOptimization() {
+        if (isBatteryExempt()) {
+            toast(R.string.battery_exempt);
+            return;
+        }
+        try {
+            if (!Shizuku.pingBinder() || Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
+                showBatteryFallbackDialog();
+                return;
+            }
+            pendingBatteryWhitelist = true;
+            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
+                bindPrivilegedService();
+            } else {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
+                toast(R.string.shizuku_permission_required);
+            }
+        } catch (Throwable exception) {
+            pendingBatteryWhitelist = false;
+            showBatteryFallbackDialog();
+        }
+    }
+
+    private void executeBatteryWhitelist() {
+        if (!pendingBatteryWhitelist || userService == null) return;
+        pendingBatteryWhitelist = false;
+        IHyperRotateUserService service = userService;
+        worker.execute(() -> {
+            int result;
+            try {
+                result = service.whitelistBatteryApp(getPackageName());
+            } catch (Exception exception) {
+                result = 1;
+            }
+            final int exitCode = result;
+            new android.os.Handler(getMainLooper()).postDelayed(() -> {
+                refreshBatteryState();
+                if (exitCode == 0 && isBatteryExempt()) toast(R.string.battery_exempt);
+                else showBatteryFallbackDialog();
+            }, 400);
+        });
+    }
+
+    private void showBatteryFallbackDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.battery_manual_title)
+                .setMessage(R.string.battery_manual_message)
+                .setNegativeButton(R.string.not_now, null)
+                .setPositiveButton(R.string.open_settings, (dialog, which) -> openBatterySettings())
+                .show();
+    }
+
+    private boolean isBatteryExempt() {
+        PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+        return powerManager != null && powerManager.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void refreshBatteryState() {
+        if (batteryButton != null) {
+            batteryButton.setText(isBatteryExempt()
+                    ? R.string.battery_exempt : R.string.battery_not_exempt);
         }
     }
 
@@ -407,10 +649,39 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void requestAccessSetup() {
+        pendingAccessSetup = true;
+        try {
+            if (!Shizuku.pingBinder()) {
+                pendingAccessSetup = false;
+                toast(R.string.quick_access_unavailable);
+                return;
+            }
+            if (Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
+                pendingAccessSetup = false;
+                toast(R.string.shizuku_too_old);
+                return;
+            }
+            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
+                bindPrivilegedService();
+            } else {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
+                toast(R.string.shizuku_permission_required);
+            }
+        } catch (Throwable exception) {
+            pendingAccessSetup = false;
+            toast(R.string.operation_failed);
+        }
+    }
+
     private void bindPrivilegedService() {
-        if (pendingHiddenValue < 0) return;
+        if (pendingHiddenValue < 0 && !pendingAccessSetup
+                && !pendingEnableService && !pendingBatteryWhitelist) return;
         if (userService != null) {
-            executePillChange();
+            if (pendingEnableService) executeEnableSetup();
+            else if (pendingBatteryWhitelist) executeBatteryWhitelist();
+            else if (pendingAccessSetup) executeAccessSetup();
+            else executePillChange();
             return;
         }
         if (userServiceBinding) return;
@@ -420,8 +691,35 @@ public final class MainActivity extends AppCompatActivity {
         } catch (Throwable exception) {
             userServiceBinding = false;
             pendingHiddenValue = -1;
+            pendingAccessSetup = false;
+            boolean enable = pendingEnableService;
+            boolean battery = pendingBatteryWhitelist;
+            pendingEnableService = false;
+            pendingBatteryWhitelist = false;
             toast(R.string.operation_failed);
+            if (enable) showManualEnableDialog();
+            if (battery) showBatteryFallbackDialog();
         }
+    }
+
+    private void executeAccessSetup() {
+        if (!pendingAccessSetup || userService == null) return;
+        pendingAccessSetup = false;
+        final IHyperRotateUserService service = userService;
+        worker.execute(() -> {
+            int failures;
+            try {
+                failures = service.grantCoreAccess(getPackageName());
+            } catch (Exception exception) {
+                failures = 7;
+            }
+            final int result = failures;
+            runOnUiThread(() -> {
+                refreshState();
+                toast(result == 0 ? R.string.quick_access_success
+                        : R.string.quick_access_partial);
+            });
+        });
     }
 
     private void executePillChange() {
@@ -467,8 +765,11 @@ public final class MainActivity extends AppCompatActivity {
         boolean usageAccessGranted = hasUsageAccess();
         setPermissionButton(usageAccessButton, R.string.usage_access_permission,
                 usageAccessGranted);
-        usageAccessHelp.setText(usageAccessGranted
-                ? R.string.usage_access_status : R.string.usage_access_unset);
+        boolean accessGranted = overlayGranted && writeGranted && usageAccessGranted;
+        manualSetup.setVisibility(accessGranted ? View.GONE : View.VISIBLE);
+        permissionsStatus.setVisibility(accessGranted ? View.VISIBLE : View.GONE);
+        if (accessGranted) permissionsStatus.setText(R.string.all_permissions_granted);
+        reorderSetupCards(accessGranted);
 
         boolean running = RotationService.isRunning();
         serviceButton.setText(running ? R.string.disable_rotation : R.string.enable_rotation);
@@ -476,12 +777,24 @@ public final class MainActivity extends AppCompatActivity {
         boolean rotationLocked = Settings.System.getInt(getContentResolver(),
                 Settings.System.ACCELEROMETER_ROTATION, 1) == 0;
         rotationStatus.setText(rotationLocked ? R.string.rotation_lock_on : R.string.rotation_lock_off);
-        PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
-        boolean exempt = powerManager != null && powerManager.isIgnoringBatteryOptimizations(getPackageName());
-        batteryButton.setText(exempt ? R.string.battery_exempt : R.string.battery_not_exempt);
-        autostartSwitch.setChecked(getPreferences().getBoolean(KEY_AUTOSTART, false));
-        updatePillStatus(Settings.Global.getString(getContentResolver(), "hide_gesture_line"));
+        refreshBatteryState();
+        if (autostartSwitch != null) {
+            autostartSwitch.setChecked(getPreferences().getBoolean(KEY_AUTOSTART, false));
+        }
         refreshShizukuStatus();
+    }
+
+    private void reorderSetupCards(boolean accessGranted) {
+        if (contentRoot == null || permissionsCard == null || pillCard == null) return;
+        int pillIndex = contentRoot.indexOfChild(pillCard);
+        int permissionsIndex = contentRoot.indexOfChild(permissionsCard);
+        if (accessGranted && pillIndex > permissionsIndex) {
+            contentRoot.removeView(pillCard);
+            contentRoot.addView(pillCard, permissionsIndex);
+        } else if (!accessGranted && permissionsIndex > pillIndex) {
+            contentRoot.removeView(permissionsCard);
+            contentRoot.addView(permissionsCard, pillIndex);
+        }
     }
 
     private void setPermissionButton(MaterialButton button, int labelResource, boolean granted) {

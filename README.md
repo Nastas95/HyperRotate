@@ -2,7 +2,7 @@
 
 HyperRotate is an independent Android utility that displays a floating manual-rotation suggestion when Android auto-rotate is locked. It also offers an optional Shizuku control for Xiaomi/POCO devices that expose the `global hide_gesture_line` setting.
 
-- Application ID: `com.emasideproject.hyperrotate`
+- Application ID: `com.nastas95.hyperrotate`
 
 - Minimum Android version: Android 8.0 (API 26)
 
@@ -18,11 +18,11 @@ The floating rotation glyph is based on the AOSP SystemUI rotation-suggestion ve
 
 - Floating manual-rotation button with an AOSP-derived rotation glyph.
 
-- Sensor monitoring only while the display is interactive, the keyguard is unlocked, auto-rotate is disabled, and the required overlay/system-write permissions are available.
+- Sensor monitoring only while the display is interactive, the keyguard is unlocked, auto-rotate is disabled, and overlay/system-write permissions are available.
 
 - The current pending rotation is rechecked when the foreground activity changes. If an app does not support the proposed display-orientation class, the suggestion is hidden; switching to a compatible app can make the pending suggestion appear without moving the phone again.
 
-- Optional foreground-activity compatibility detection through Android Usage Access.
+- Required foreground-activity compatibility detection through Android Usage Access. The suggestion is hidden if the foreground activity cannot be identified or its declared orientation does not allow the target rotation.
 
 - Shizuku controls for `hide_gesture_line=1` (hide the navigation pill) and `hide_gesture_line=0` (show it).
 
@@ -51,11 +51,11 @@ Shizuku must be installed, started and authorized separately. On non-rooted devi
 
 ### App-orientation compatibility detection
 
-Enable **Usage Access** in Android Settings to let HyperRotate inspect activity foreground/background events. HyperRotate uses those events to identify the current activity and reads its declared `screenOrientation` value. The inspection runs locally; HyperRotate does not send app names or usage data over the network.
+Enable **Usage Access** in Android Settings. HyperRotate needs it to identify the foreground activity before drawing the rotation button. It reads that activity's declared `screenOrientation` value and fails closed when permission, activity identity, or metadata is unavailable. The inspection runs locally; HyperRotate does not send app names or usage data over the network.
 
 The manifest declares `QUERY_ALL_PACKAGES` because Android 11+ package-visibility filtering can otherwise prevent resolving `ActivityInfo` for an activity discovered through Usage Access. This permission is not a runtime prompt, but it is privacy-sensitive and Google Play distribution would require a policy justification/review. This source is primarily intended for direct installation/sideloading.
 
-The compatibility check is best effort. It can classify the orientation declared in the activity manifest, including fixed portrait/landscape, sensor portrait/landscape, user portrait/landscape and flexible modes. It **cannot reliably detect runtime calls** such as `setRequestedOrientation()` that change orientation after the activity has started, nor every OEM-specific restriction. If Usage Access is not granted, the activity cannot be resolved, or metadata is unavailable, the app keeps the normal suggestion behaviour rather than silently suppressing it.
+The compatibility check classifies the orientation declared in the activity manifest, including fixed portrait/landscape, sensor portrait/landscape, user portrait/landscape and flexible modes. Android does not expose another app's runtime `setRequestedOrientation()` state through a public API, and OEM restrictions can differ. An app that declares a flexible orientation and then locks itself dynamically may therefore not be classified correctly. If Usage Access is not granted or foreground metadata cannot be resolved, HyperRotate hides the suggestion rather than guessing. Android can also suppress third-party overlays on security-sensitive screens; apps cannot override that system decision.
 
 `screenOrientation` declares an activity's preferred orientation. Android reports `ACTIVITY_RESUMED`, `ACTIVITY_PAUSED` and `ACTIVITY_STOPPED` usage events; HyperRotate consumes these on a worker thread and updates the foreground activity state periodically. See `docs/TECHNICAL_NOTES.md` for the decision table and limitations.
 
@@ -70,6 +70,8 @@ On Android 14+, the service declares the `specialUse` foreground-service type an
 1. Enable **Start after reboot** inside HyperRotate.
 
 1. Grant the overlay and system-write permissions before rebooting.
+
+1. Grant **Usage Access** as well; without it the helper will not start after boot because it cannot safely identify apps that support rotation.
 
 1. In Xiaomi/POCO app settings, separately enable **Background autostart** for HyperRotate and set its battery policy to **No restrictions** if available. Xiaomi does not expose a stable public API for reading or changing its proprietary autostart toggle; the app-settings shortcut opens HyperRotate's Android app-info page as a starting point.
 
@@ -132,6 +134,7 @@ The workflow publishes `app-release.apk`. When updating the app version in `app/
 
 - Enable HyperRotate autostart and Background autostart, then test a full reboot.
 
-- Test after revoking Usage Access, overlay permission, and system-write permission.
+- Verify the rotation button is hidden when Usage Access is revoked or the foreground activity is unresolved.
+- Test after revoking overlay and system-write permissions.
 
 No APK is included in this source archive. Build and device-level validation are separate steps.
