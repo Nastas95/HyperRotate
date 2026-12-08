@@ -73,7 +73,7 @@ On Android 14+, the service declares the `specialUse` foreground-service type an
 
 1. Grant **Usage Access** as well; without it the helper will not start after boot because it cannot safely identify apps that support rotation.
 
-1. In Xiaomi/POCO app settings, separately enable **Background autostart** for HyperRotate and set its battery policy to **No restrictions** if available. Xiaomi does not expose a stable public API for reading or changing its proprietary autostart toggle; the app-settings shortcut opens HyperRotate's Android app-info page as a starting point.
+1. In Xiaomi/POCO app settings, enable **Background autostart** for HyperRotate and set its battery policy to **No restrictions** if available. When Shizuku is authorized and **Start after reboot** is enabled, HyperRotate also attempts the OEM `AUTO_START` AppOp. This is not a stable Android API: verify the toggle in HyperOS, and enable it manually if the request is rejected or has no effect.
 
 The receiver tries to start the service at boot and again when the user unlocks the phone. If startup is delayed or rejected, it schedules up to four additional attempts over roughly 15 minutes. Retries stop as soon as the foreground service starts successfully. Startup diagnostics are written to Logcat under `HyperRotateBoot`; service startup failures use `HyperRotateService`.
 

@@ -118,6 +118,7 @@ public final class RotationService extends Service {
         main.removeCallbacks(stateWatchdog);
         main.post(stateWatchdog);
         syncInteractiveState();
+        if (foreground != null) foreground.refreshForegroundActivity();
         updateSensorState();
         return START_STICKY;
     }
@@ -236,9 +237,11 @@ public final class RotationService extends Service {
                 String action = intent.getAction();
                 if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                     setInteractive(false);
-                } else if (Intent.ACTION_SCREEN_ON.equals(action)
-                        || Intent.ACTION_USER_PRESENT.equals(action)) {
+                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     syncInteractiveState();
+                } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                    syncInteractiveState();
+                    if (foreground != null) foreground.refreshForegroundActivity();
                 }
             }
         };

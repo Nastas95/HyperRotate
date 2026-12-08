@@ -49,6 +49,14 @@ public final class PrivilegedUserService extends IHyperRotateUserService.Stub {
     }
 
     @Override
+    public int tryEnableHyperOsAutoStart(String packageName) throws RemoteException {
+        if (!APP_PACKAGE.equals(packageName)) return 1;
+        // AUTO_START is an OEM AppOp found on some Xiaomi/HyperOS builds, not a
+        // portable Android permission. A non-zero result tells the UI to fall back.
+        return runAppOps(packageName, "AUTO_START");
+    }
+
+    @Override
     public int whitelistBatteryApp(String packageName) throws RemoteException {
         if (!APP_PACKAGE.equals(packageName)) return 1;
         Process process = null;

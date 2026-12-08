@@ -60,6 +60,18 @@ public final class RotationCompatibility {
         workerHandler.post(pollRunnable);
     }
 
+    /** Rebuild foreground-activity state after unlock or service startup. */
+    public void refreshForegroundActivity() {
+        if (!started || !monitoringEnabled) return;
+        workerHandler.post(() -> {
+            if (!started || !monitoringEnabled) return;
+            workerHandler.removeCallbacks(pollRunnable);
+            activeActivities.clear();
+            lastQueryTimeMillis = 0L;
+            poll();
+        });
+    }
+
     public void setMonitoringEnabled(boolean enabled) {
         if (monitoringEnabled == enabled) return;
         monitoringEnabled = enabled;

@@ -10,6 +10,7 @@ public interface IHyperRotateUserService extends IInterface {
     int setGestureLineHidden(int hidden) throws RemoteException;
     String getGestureLineSetting() throws RemoteException;
     int grantCoreAccess(String packageName) throws RemoteException;
+    int tryEnableHyperOsAutoStart(String packageName) throws RemoteException;
     int whitelistBatteryApp(String packageName) throws RemoteException;
     void destroy() throws RemoteException;
 
@@ -20,6 +21,7 @@ public interface IHyperRotateUserService extends IInterface {
         static final int TRANSACTION_getGestureLineSetting = 2;
         static final int TRANSACTION_grantCoreAccess = 3;
         static final int TRANSACTION_whitelistBatteryApp = 4;
+        static final int TRANSACTION_tryEnableHyperOsAutoStart = 5;
         static final int TRANSACTION_destroy = 16777114;
 
         public Stub() {
@@ -66,6 +68,12 @@ public interface IHyperRotateUserService extends IInterface {
                     int failures = grantCoreAccess(data.readString());
                     reply.writeNoException();
                     reply.writeInt(failures);
+                    return true;
+                case TRANSACTION_tryEnableHyperOsAutoStart:
+                    data.enforceInterface(DESCRIPTOR);
+                    int autoStartResult = tryEnableHyperOsAutoStart(data.readString());
+                    reply.writeNoException();
+                    reply.writeInt(autoStartResult);
                     return true;
                 case TRANSACTION_whitelistBatteryApp:
                     data.enforceInterface(DESCRIPTOR);
@@ -134,6 +142,22 @@ public interface IHyperRotateUserService extends IInterface {
                     data.writeInterfaceToken(DESCRIPTOR);
                     data.writeString(packageName);
                     remote.transact(TRANSACTION_grantCoreAccess, data, reply, 0);
+                    reply.readException();
+                    return reply.readInt();
+                } finally {
+                    reply.recycle();
+                    data.recycle();
+                }
+            }
+
+            @Override
+            public int tryEnableHyperOsAutoStart(String packageName) throws RemoteException {
+                Parcel data = Parcel.obtain();
+                Parcel reply = Parcel.obtain();
+                try {
+                    data.writeInterfaceToken(DESCRIPTOR);
+                    data.writeString(packageName);
+                    remote.transact(TRANSACTION_tryEnableHyperOsAutoStart, data, reply, 0);
                     reply.readException();
                     return reply.readInt();
                 } finally {
