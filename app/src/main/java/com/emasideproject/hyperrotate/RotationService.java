@@ -32,9 +32,11 @@ public final class RotationService extends Service {
     private static final String CHANNEL_ID = "hyperrotate_rotation";
     private static final int NOTIFICATION_ID = 4218;
     private static final long ORIENTATION_STABILITY_MS = 300L;
+    private static final long SENSOR_WATCHDOG_SCREEN_ON_MS = 1_000L;
+    private static final long SENSOR_WATCHDOG_SCREEN_OFF_MS = 10_000L;
     private static final int ORIENTATION_UNKNOWN = OrientationEventListener.ORIENTATION_UNKNOWN;
-
     private static volatile boolean running;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private DisplayManager displayManager;
     private RotationOverlay overlay;
@@ -48,14 +50,33 @@ public final class RotationService extends Service {
     private int pendingRotation = -1;
     private int lastOrientationDegrees = ORIENTATION_UNKNOWN;
     private int previousDisplayRotation = Surface.ROTATION_0;
+
     private final Runnable evaluatePending = this::showPendingIfValid;
+
+    /**
+     * Reconciles the sensor state with Android's current interactive state.
+     * The watchdog uses this instead of trusting only the SCREEN_ON/OFF broadcasts,
+     * since those broadcasts and keyguard state can be observed at different times.
+     */
+    private final Runnable sensorWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) return;
+
+            syncScreenState();
+            handler.postDelayed(this, screenOn
+                    ? SENSOR_WATCHDOG_SCREEN_ON_MS
+                    : SENSOR_WATCHDOG_SCREEN_OFF_MS);
+        }
+    };
 
     private final DisplayManager.DisplayListener displayListener =
             new DisplayManager.DisplayListener() {
                 @Override public void onDisplayAdded(int displayId) { }
                 @Override public void onDisplayRemoved(int displayId) { }
 
-                @Override public void onDisplayChanged(int displayId) {
+                @Override
+                public void onDisplayChanged(int displayId) {
                     if (displayId != Display.DEFAULT_DISPLAY) return;
                     int current = getDisplayRotation();
                     int previous = previousDisplayRotation;
@@ -83,10 +104,13 @@ public final class RotationService extends Service {
 
         PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         screenOn = powerManager == null || powerManager.isInteractive();
+
         createNotificationChannel();
         createOrientationListener();
         registerSettingsObserver();
-        if (displayManager != null) displayManager.registerDisplayListener(displayListener, handler);
+        if (displayManager != null) {
+            displayManager.registerDisplayListener(displayListener, handler);
+        }
         registerScreenReceiver();
 
         rotationCompatibility = new RotationCompatibility(this, handler);
@@ -98,6 +122,7 @@ public final class RotationService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             running = false;
+            handler.removeCallbacks(sensorWatchdog);
             clearSuggestion();
             stopSelfResult(startId);
             return START_NOT_STICKY;
@@ -107,14 +132,20 @@ public final class RotationService extends Service {
             startAsForegroundService();
         } catch (RuntimeException exception) {
             running = false;
+            handler.removeCallbacks(sensorWatchdog);
             clearSuggestion();
             stopSelf(startId);
             return START_NOT_STICKY;
         }
 
         running = true;
-        updateSensorState();
+        startSensorWatchdog();
         return START_STICKY;
+    }
+
+    private void startSensorWatchdog() {
+        handler.removeCallbacks(sensorWatchdog);
+        if (running) handler.post(sensorWatchdog);
     }
 
     private void startAsForegroundService() {
@@ -195,7 +226,6 @@ public final class RotationService extends Service {
             showPendingIfValid();
             return;
         }
-
         // If the device was already held in a different orientation when the user
         // switched apps, reevaluate that position instead of waiting for another sensor move.
         if (lastOrientationDegrees != ORIENTATION_UNKNOWN) {
@@ -254,7 +284,8 @@ public final class RotationService extends Service {
     private void registerSettingsObserver() {
         ContentResolver resolver = getContentResolver();
         settingsObserver = new ContentObserver(handler) {
-            @Override public void onChange(boolean selfChange, Uri uri) {
+            @Override
+            public void onChange(boolean selfChange, Uri uri) {
                 updateSensorState();
                 if (!isRotationLocked()) clearSuggestion();
             }
@@ -271,24 +302,18 @@ public final class RotationService extends Service {
             public void onReceive(Context context, Intent intent) {
                 String action = intent.getAction();
                 if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                    screenOn = false;
-                    lastOrientationDegrees = ORIENTATION_UNKNOWN;
-                    if (rotationCompatibility != null) {
-                        rotationCompatibility.setMonitoringEnabled(false);
-                    }
-                    clearSuggestion();
-                    if (orientationEnabled) orientationListener.disable();
-                    orientationEnabled = false;
+                    // Honor SCREEN_OFF immediately; the watchdog independently verifies
+                    // the actual interactive state in case a broadcast is delayed or missed.
+                    applyScreenState(false);
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)
                         || Intent.ACTION_USER_PRESENT.equals(action)) {
-                    screenOn = true;
-                    if (rotationCompatibility != null) {
-                        rotationCompatibility.setMonitoringEnabled(true);
-                    }
-                    updateSensorState();
+                    // SCREEN_ON can arrive before KeyguardManager reports the unlock.
+                    // The watchdog will retry updateSensorState() until the keyguard clears.
+                    syncScreenState();
                 }
             }
         };
+
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -299,6 +324,29 @@ public final class RotationService extends Service {
             registerReceiver(screenReceiver, filter);
         }
         receiverRegistered = true;
+    }
+
+    private void syncScreenState() {
+        PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        boolean interactive = powerManager == null || powerManager.isInteractive();
+        applyScreenState(interactive);
+    }
+
+    private void applyScreenState(boolean interactive) {
+        if (interactive != screenOn) {
+            screenOn = interactive;
+            if (!interactive) {
+                lastOrientationDegrees = ORIENTATION_UNKNOWN;
+                clearSuggestion();
+            }
+        }
+
+        // Keep the foreground-activity monitor aligned with the real display state.
+        // RotationCompatibility ignores redundant calls when its state is unchanged.
+        if (rotationCompatibility != null) {
+            rotationCompatibility.setMonitoringEnabled(interactive);
+        }
+        updateSensorState();
     }
 
     private void updateSensorState() {
@@ -352,16 +400,19 @@ public final class RotationService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
+        handler.removeCallbacks(sensorWatchdog);
         clearSuggestion();
         if (overlay != null) overlay.dispose();
         if (rotationCompatibility != null) rotationCompatibility.stop();
         if (orientationListener != null && orientationEnabled) orientationListener.disable();
-        if (settingsObserver != null) getContentResolver().unregisterContentObserver(settingsObserver);
+        if (settingsObserver != null) {
+            getContentResolver().unregisterContentObserver(settingsObserver);
+        }
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         if (receiverRegistered && screenReceiver != null) unregisterReceiver(screenReceiver);
         orientationEnabled = false;
         receiverRegistered = false;
-        running = false;
         stopForeground(true);
         super.onDestroy();
     }
