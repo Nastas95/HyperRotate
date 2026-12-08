@@ -41,9 +41,9 @@ The service writes only `Settings.System.USER_ROTATION` after the user taps the 
 
 ## Boot and package-update autostart
 
-`BootReceiver` checks the user's `start_after_boot` preference plus Usage Access, overlay and system-write permissions. If present, it starts the helper as a foreground service. It starts regardless of the current auto-rotate switch so the service can observe a later change to rotation lock; the sensor remains disabled while auto-rotate is on. Runtime exceptions from OEM background-start restrictions are caught and logged.
+`BootReceiver` handles `BOOT_COMPLETED`, `USER_UNLOCKED`, package replacement and supported quick-boot actions. It checks the user's `start_after_boot` preference plus Usage Access, overlay and system-write permissions, then starts the helper as a foreground service regardless of the current auto-rotate switch. If the service has not entered foreground successfully, an `AlarmManager` retry chain makes up to four additional attempts at 15 seconds, 1 minute, 3 minutes and 10 minutes after the preceding attempt. Retries use `setAndAllowWhileIdle`, are cancelled after successful foreground startup, and are also cancelled when the user explicitly stops the helper. The alarm is transient and is recreated by the receiver after each reboot.
 
-The project cannot inspect or change Xiaomi's proprietary Background autostart setting through a stable public API. The user must enable it in HyperOS app settings separately. Force-stop is an explicit user stop and is not auto-reversed.
+Startup skips and exceptions are logged under `HyperRotateBoot`; service foreground-start failures are logged under `HyperRotateService`. Alarm delivery and background service starts remain subject to OS and OEM policy, so retries improve recovery but cannot guarantee survival. The project cannot inspect or change Xiaomi's proprietary Background autostart setting through a stable public API. The user must enable it in HyperOS app settings separately. Force-stop is an explicit user stop and is not auto-reversed.
 
 ## Package visibility
 

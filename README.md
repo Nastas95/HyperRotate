@@ -75,9 +75,11 @@ On Android 14+, the service declares the `specialUse` foreground-service type an
 
 1. In Xiaomi/POCO app settings, separately enable **Background autostart** for HyperRotate and set its battery policy to **No restrictions** if available. Xiaomi does not expose a stable public API for reading or changing its proprietary autostart toggle; the app-settings shortcut opens HyperRotate's Android app-info page as a starting point.
 
+The receiver tries to start the service at boot and again when the user unlocks the phone. If startup is delayed or rejected, it schedules up to four additional attempts over roughly 15 minutes. Retries stop as soon as the foreground service starts successfully. Startup diagnostics are written to Logcat under `HyperRotateBoot`; service startup failures use `HyperRotateService`.
+
 The service starts after boot even if Auto-rotate is currently on. It remains ready but keeps the orientation sensor disabled until the user turns Auto-rotate off. This allows later changes to the system rotation-lock setting to be detected without requiring another app launch. The receiver also attempts a restart after an app update. Android does not allow an app to restart itself after the user force-stops it; open HyperRotate manually to start it again.
 
-The autostart switch is only a request to start after boot. It cannot guarantee that Android or HyperOS will preserve the service process, and it is not a substitute for Xiaomi's Background autostart setting.
+Retries improve recovery from a missed or temporarily blocked boot start, but they cannot override a force-stop or guarantee that Android/HyperOS will preserve the process. The autostart switch is not a substitute for Xiaomi's Background autostart setting.
 
 ## Build
 

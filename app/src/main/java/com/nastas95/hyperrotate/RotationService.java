@@ -96,6 +96,7 @@ public final class RotationService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            BootReceiver.cancelRetries(this);
             stopHelper(startId);
             return START_NOT_STICKY;
         }
@@ -112,6 +113,7 @@ public final class RotationService extends Service {
             stopHelper(startId);
             return START_NOT_STICKY;
         }
+        BootReceiver.cancelRetries(this);
         running = true;
         main.removeCallbacks(stateWatchdog);
         main.post(stateWatchdog);
