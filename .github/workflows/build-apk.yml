@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -14,98 +14,50 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write   # needed only to attach APKs to a GitHub Release on tag pushes
     env:
+      # Optional release signing. If these secrets are not set, only the debug APK is built.
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platforms;android-35 build-tools;35.0.0'
+      # The Android SDK (platforms, build-tools, cmdline-tools) is preinstalled on ubuntu-latest.
+      # Only make sure the licenses are accepted so Gradle can fetch any missing component.
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@v4
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
+      - name: Make gradlew executable
+        run: chmod +x gradlew
 
-      - name: Print build environment
-        run: |
-          java -version
-          ./gradlew --version
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          sdkmanager --list_installed | grep -E 'platforms;android-35|build-tools;35.0.0|platform-tools' || true
-
-      - name: Run unit tests
-        run: ./gradlew --no-daemon --console=plain --stacktrace --info testDebugUnitTest
-
-      - name: Build debug APK
-        run: ./gradlew --no-daemon --console=plain --stacktrace --info assembleDebug
-
-      - name: Validate release signing secrets
-        if: env.KEYSTORE_B64 != ''
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          missing=0
-          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::error::Missing required Actions secret: $name"
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            echo "ANDROID_KEYSTORE_BASE64 is set, so all four signing secrets must be configured."
-            exit 1
-          fi
+      - name: Unit tests + debug APK
+        run: ./gradlew --stacktrace testDebugUnitTest assembleDebug
 
       - name: Decode release keystore
         if: env.KEYSTORE_B64 != ''
-        run: |
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
-          test -s "$RUNNER_TEMP/release.jks"
+        run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
 
-      - name: Build signed release APK
+      - name: Release APK (signed)
         if: env.KEYSTORE_B64 != ''
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon --console=plain --stacktrace --info assembleRelease
+        run: ./gradlew --stacktrace assembleRelease
 
-      - name: Collect Gradle diagnostics
-        if: always()
-        run: |
-          echo '## Gradle diagnostic files' >> "$GITHUB_STEP_SUMMARY"
-          for dir in app/build/reports app/build/test-results; do
-            if [ -d "$dir" ]; then
-              echo "### $dir" >> "$GITHUB_STEP_SUMMARY"
-              find "$dir" -type f -maxdepth 5 -print >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-
-      - name: Upload APKs and Gradle reports
+      - name: Upload APKs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: HyperRotate-build-diagnostics
-          path: |
-            app/build/outputs/apk/**/*.apk
-            app/build/reports/**
-            app/build/test-results/**
+          name: HyperRotate-apk
+          path: app/build/outputs/apk/**/*.apk
           if-no-files-found: warn
 
       - name: Attach APKs to GitHub Release
