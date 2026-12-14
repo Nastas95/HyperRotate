@@ -33,6 +33,7 @@ public final class RotationService extends Service {
     private static final String TAG = "HyperRotateService";
     private static final String CHANNEL_ID = "hyperrotate_rotation";
     private static final int NOTIFICATION_ID = 4218;
+    static final int ROTATION_THRESHOLD_DEGREES = 25;
     private static final long STABILITY_DELAY_MS = 300L;
     private static final long STATE_CHECK_INTERVAL_MS = 1_000L;
     private static final int ORIENTATION_UNKNOWN = OrientationEventListener.ORIENTATION_UNKNOWN;
@@ -135,15 +136,26 @@ public final class RotationService extends Service {
             @Override public void onOrientationChanged(int degrees) {
                 if (degrees == ORIENTATION_UNKNOWN || !mayMonitorSensor()) {
                     lastOrientationDegrees = ORIENTATION_UNKNOWN;
-                    resetSuggestion();
+                    if (!mayMonitorSensor()) {
+                        resetSuggestion();
+                    }
                     return;
                 }
                 lastOrientationDegrees = degrees;
                 int target = rotationForDegrees(degrees);
-                if (target == getDisplayRotation()) {
-                    resetSuggestion();
+                int current = getDisplayRotation();
+
+                if (target < 0 || target == current) {
+                    if (pendingRotation != -1) {
+                        pendingRotation = -1;
+                        main.removeCallbacks(settlePending);
+                    }
+                    if (overlay != null && overlay.isVisible()) {
+                        overlay.hide();
+                    }
                     return;
                 }
+
                 if (target != pendingRotation) {
                     pendingRotation = target;
                     main.removeCallbacks(settlePending);
@@ -153,17 +165,18 @@ public final class RotationService extends Service {
         };
     }
 
-    private int rotationForDegrees(int degrees) {
-        int nearest = ((degrees + 45) / 90) % 4;
-        return (4 - nearest) % 4;
+    static int rotationForDegrees(int degrees) {
+        if (degrees < 0 || degrees >= 360) return -1;
+        int nearestSector = ((degrees + 45) / 90) % 4;
+        int cardinalAngle = nearestSector * 90;
+        int rawDiff = Math.abs(degrees - cardinalAngle);
+        int diff = rawDiff > 180 ? 360 - rawDiff : rawDiff;
+        if (diff > ROTATION_THRESHOLD_DEGREES) return -1;
+        return (4 - nearestSector) % 4;
     }
 
     private void onForegroundChanged() {
         if (!running || !sensorEnabled || !screenInteractive) return;
-        if (pendingRotation < 0 && lastOrientationDegrees != ORIENTATION_UNKNOWN) {
-            int target = rotationForDegrees(lastOrientationDegrees);
-            if (target != getDisplayRotation()) pendingRotation = target;
-        }
         updateSuggestion();
     }
 
@@ -309,6 +322,7 @@ public final class RotationService extends Service {
     private void resetSuggestion() {
         main.removeCallbacks(settlePending);
         pendingRotation = -1;
+        lastOrientationDegrees = ORIENTATION_UNKNOWN;
         if (overlay != null) overlay.hide();
     }
 
