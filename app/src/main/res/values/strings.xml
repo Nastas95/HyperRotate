@@ -26,11 +26,13 @@
     <string name="permissions_section">Permissions</string>
     <string name="all_permissions_granted">All permissions granted.</string>
     <string name="quick_access_button">Configure access with Shizuku</string>
-    <string name="quick_access_summary">When Shizuku is running and authorized, try to enable HyperRotate’s three required special app accesses in one step.</string>
+    <string name="quick_access_summary">When Shizuku is running and authorized, configure required Android access and, if enabled, try HyperOS AUTO_START.</string>
     <string name="quick_access_limit">Android or your device maker may block one or more changes. Shizuku must be started and authorized separately; use the manual controls below for anything that remains off.</string>
     <string name="manual_permissions_title">Manual setup</string>
     <string name="quick_access_success">Access setup completed. Checking the current permission state…</string>
     <string name="quick_access_partial">Some access changes were rejected. Use the manual setup controls below.</string>
+    <string name="hyperos_autostart_attempted">Shizuku sent the AUTO_START request. Verify Background autostart in HyperOS and test after reboot.</string>
+    <string name="hyperos_autostart_manual">This HyperOS build did not accept AUTO_START through Shizuku. Enable Background autostart manually in Settings.</string>
     <string name="quick_access_unavailable">Start Shizuku and authorize HyperRotate before using quick setup.</string>
     <string name="overlay_permission">Display over other apps</string>
     <string name="write_permission">Change system rotation</string>
@@ -69,7 +71,7 @@
     <string name="battery_caveat">This request may improve continuity but cannot prevent Android or HyperOS from stopping the app.</string>
     <string name="autostart_title">Start after reboot</string>
     <string name="autostart_summary">Start the helper after reboot when Usage Access, overlay and system-rotation permissions are granted. The service can stay ready while Auto-rotate is on, but only enables the orientation sensor when rotation is locked. Android does not restart an app after Force stop; open HyperRotate again.</string>
-    <string name="hyperos_help">On POCO/HyperOS also enable Background autostart for HyperRotate and set Battery saver to No restrictions. HyperRotate cannot read Xiaomi\'s proprietary autostart switch, so check it manually in app settings.</string>
+    <string name="hyperos_help">On POCO/HyperOS enable Background autostart for HyperRotate and set Battery saver to No restrictions. Shizuku can attempt AUTO_START on supported builds; verify the switch manually if it is rejected or has no effect.</string>
     <string name="open_app_settings">Open HyperRotate app settings</string>
     <string name="service_notification_title">Rotation helper active</string>
     <string name="service_notification_text">Monitoring orientation while rotation lock is on</string>

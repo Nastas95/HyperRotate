@@ -11,13 +11,12 @@ import android.util.Log;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
-
-import com.google.android.material.color.MaterialColors;
 
 public final class RotationOverlay {
     private static final String TAG = "HyperRotateOverlay";
@@ -30,6 +29,7 @@ public final class RotationOverlay {
     private ImageView icon;
     private int suggestedRotation = -1;
     private long animationGeneration;
+    private boolean hiding;
     private final RotationClickListener clickListener;
 
     public interface RotationClickListener {
@@ -47,19 +47,43 @@ public final class RotationOverlay {
     public boolean show(int currentRotation, int targetRotation) {
         if (targetRotation < 0 || targetRotation > 3) return false;
         if (button == null) createButton();
-        animationGeneration++;
-        button.animate().cancel();
-        icon.animate().cancel();
-        if (isVisible()) {
-            try {
-                windowManager.removeView(button);
-            } catch (IllegalArgumentException | SecurityException ignored) {
-                // The system may have removed the overlay or revoked access during removal.
-            }
-        }
-        suggestedRotation = targetRotation;
+        hiding = false;
+
         int delta = (targetRotation - currentRotation + 4) % 4;
         float iconRotation = delta == 3 ? -90f : delta * 90f;
+
+        if (isVisible()) {
+            if (suggestedRotation == targetRotation) {
+                button.setVisibility(View.VISIBLE);
+                button.animate().cancel();
+                icon.animate().cancel();
+                icon.setRotation(iconRotation);
+                button.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
+                handler.removeCallbacks(hideRunnable);
+                handler.postDelayed(hideRunnable, recommendedTimeout());
+                return true;
+            }
+            suggestedRotation = targetRotation;
+            animationGeneration++;
+            button.setVisibility(View.VISIBLE);
+            button.animate().cancel();
+            icon.animate().cancel();
+            button.setContentDescription(context.getString(R.string.rotation_button_description));
+            button.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
+            icon.animate().rotation(iconRotation).setDuration(380).start();
+            handler.removeCallbacks(hideRunnable);
+            handler.postDelayed(hideRunnable, recommendedTimeout());
+            return true;
+        }
+
+        animationGeneration++;
+        button.setVisibility(View.VISIBLE);
+        button.setAlpha(0f);
+        button.setScaleX(0.88f);
+        button.setScaleY(0.88f);
+        button.animate().cancel();
+        icon.animate().cancel();
+        suggestedRotation = targetRotation;
         icon.setRotation(0f);
         button.setContentDescription(context.getString(R.string.rotation_button_description));
 
@@ -72,8 +96,24 @@ public final class RotationOverlay {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
-        // Pin the affordance to the physical lower-left corner, including RTL system locales.
-        params.gravity = Gravity.BOTTOM | Gravity.LEFT;
+        // Pin the affordance to the physical lower-left corner across display rotations.
+        int gravity;
+        switch (currentRotation) {
+            case Surface.ROTATION_90:
+                gravity = Gravity.BOTTOM | Gravity.RIGHT;
+                break;
+            case Surface.ROTATION_180:
+                gravity = Gravity.TOP | Gravity.RIGHT;
+                break;
+            case Surface.ROTATION_270:
+                gravity = Gravity.TOP | Gravity.LEFT;
+                break;
+            case Surface.ROTATION_0:
+            default:
+                gravity = Gravity.BOTTOM | Gravity.LEFT;
+                break;
+        }
+        params.gravity = gravity;
         params.x = dp(16);
         params.y = dp(16);
         params.setTitle("HyperRotate suggestion");
@@ -85,9 +125,6 @@ public final class RotationOverlay {
             return false;
         }
 
-        button.setAlpha(0f);
-        button.setScaleX(0.88f);
-        button.setScaleY(0.88f);
         button.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
         icon.animate().rotation(iconRotation).setDuration(380).start();
         handler.removeCallbacks(hideRunnable);
@@ -97,26 +134,37 @@ public final class RotationOverlay {
 
     public void hide() {
         handler.removeCallbacks(hideRunnable);
-        final long generation = ++animationGeneration;
-        if (isVisible()) {
-            button.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f)
-                    .setDuration(120).withEndAction(() -> {
-                        if (generation == animationGeneration && isVisible()) {
-                            try {
-                                windowManager.removeView(button);
-                            } catch (IllegalArgumentException | SecurityException ignored) {
-                                // The window may already have been removed or its permission revoked.
-                            }
-                        }
-                    }).start();
+        if (!isVisible()) {
+            hiding = false;
+            suggestedRotation = -1;
+            return;
         }
-        suggestedRotation = -1;
+        if (hiding) return;
+        hiding = true;
+        final long generation = ++animationGeneration;
+        button.animate().cancel();
+        icon.animate().cancel();
+        button.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f)
+                .setDuration(120).withEndAction(() -> {
+                    hiding = false;
+                    if (generation == animationGeneration && isVisible()) {
+                        try {
+                            button.setAlpha(0f);
+                            button.setVisibility(View.INVISIBLE);
+                            windowManager.removeView(button);
+                        } catch (IllegalArgumentException | SecurityException ignored) {
+                            // The window may already have been removed or its permission revoked.
+                        }
+                        suggestedRotation = -1;
+                    }
+                }).start();
     }
 
     /** Removes the overlay immediately when the owning service is destroyed. */
     public void dispose() {
         handler.removeCallbacks(hideRunnable);
         animationGeneration++;
+        hiding = false;
         if (button != null) {
             button.animate().cancel();
             if (isVisible()) {
@@ -143,15 +191,12 @@ public final class RotationOverlay {
         button.setClickable(true);
         button.setFocusable(false);
         button.setElevation(dp(6));
-        int surface = MaterialColors.getColor(context,
-                com.google.android.material.R.attr.colorSurfaceContainerHigh, 0xFF333333);
-        int iconColor = MaterialColors.getColor(context,
-                com.google.android.material.R.attr.colorOnSurface, 0xFFFFFFFF);
+        int surface = 0x80000000; // Semi-transparent black (50% black)
+        int iconColor = 0xFFFFFFFF; // Pure white
         GradientDrawable background = new GradientDrawable();
         background.setShape(GradientDrawable.OVAL);
         background.setColor(surface);
-        background.setStroke(dp(1), MaterialColors.getColor(context,
-                com.google.android.material.R.attr.colorOutlineVariant, 0x33000000));
+        background.setStroke(dp(1), 0x33FFFFFF);
         GradientDrawable mask = new GradientDrawable();
         mask.setShape(GradientDrawable.OVAL);
         mask.setColor(0xFFFFFFFF);

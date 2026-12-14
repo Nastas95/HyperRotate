@@ -446,27 +446,38 @@ public final class MainActivity extends AppCompatActivity {
         IHyperRotateUserService service = userService;
         worker.execute(() -> {
             int appOpsFailures;
+            int autoStartResult = 0;
             int pillResult;
             String pillValue;
             int batteryResult;
             try {
                 appOpsFailures = service.grantCoreAccess(getPackageName());
+                if (getPreferences().getBoolean(KEY_AUTOSTART, false)) {
+                    autoStartResult = service.tryEnableHyperOsAutoStart(getPackageName());
+                }
                 pillResult = service.setGestureLineHidden(1);
                 pillValue = service.getGestureLineSetting();
                 batteryResult = service.whitelistBatteryApp(getPackageName());
             } catch (Exception exception) {
                 appOpsFailures = 7;
+                autoStartResult = 1;
                 pillResult = 1;
                 pillValue = "ERROR";
                 batteryResult = 1;
             }
             final int failures = appOpsFailures;
+            final int autoStart = autoStartResult;
+            final boolean bootStartRequested = getPreferences().getBoolean(KEY_AUTOSTART, false);
             final int pillExit = pillResult;
             final String currentPill = pillValue;
             final int batteryExit = batteryResult;
             runOnUiThread(() -> {
                 updatePillStatus(currentPill);
                 refreshState();
+                if (bootStartRequested) {
+                    toast(autoStart == 0 ? R.string.hyperos_autostart_attempted
+                            : R.string.hyperos_autostart_manual);
+                }
                 if (pillExit != 0) {
                     new AlertDialog.Builder(this)
                             .setTitle(R.string.pill_change_failed_title)
@@ -708,16 +719,30 @@ public final class MainActivity extends AppCompatActivity {
         final IHyperRotateUserService service = userService;
         worker.execute(() -> {
             int failures;
+            int autoStartResult = 0;
+            boolean bootStartRequested = getPreferences().getBoolean(KEY_AUTOSTART, false);
             try {
                 failures = service.grantCoreAccess(getPackageName());
+                if (bootStartRequested) {
+                    autoStartResult = service.tryEnableHyperOsAutoStart(getPackageName());
+                }
             } catch (Exception exception) {
                 failures = 7;
+                autoStartResult = 1;
             }
             final int result = failures;
+            final int autoStart = autoStartResult;
+            final boolean bootStart = bootStartRequested;
             runOnUiThread(() -> {
                 refreshState();
-                toast(result == 0 ? R.string.quick_access_success
-                        : R.string.quick_access_partial);
+                if (result != 0) {
+                    toast(R.string.quick_access_partial);
+                } else if (bootStart) {
+                    toast(autoStart == 0 ? R.string.hyperos_autostart_attempted
+                            : R.string.hyperos_autostart_manual);
+                } else {
+                    toast(R.string.quick_access_success);
+                }
             });
         });
     }
