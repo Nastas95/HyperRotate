@@ -38,7 +38,7 @@ public final class BootReceiver extends BroadcastReceiver {
         if (!isRetry && !isBoot && !isPackageReplaced) return;
 
         boolean enabled = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-                .getBoolean(KEY_AUTOSTART, false);
+                .getBoolean(KEY_AUTOSTART, true);
         if (!enabled) {
             cancelRetries(context);
             Log.i(TAG, "Autostart disabled; ignoring " + action);

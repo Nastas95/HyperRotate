@@ -2,6 +2,7 @@ package com.nastas95.hyperrotate;
 
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 
+import android.app.AppOpsManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -44,6 +45,7 @@ public final class MainActivity extends AppCompatActivity {
     private static final int SHIZUKU_PERMISSION_REQUEST = 4102;
     private static final String PREFERENCES = "hyperrotate_preferences";
     private static final String KEY_AUTOSTART = "start_after_boot";
+    private static final String KEY_HYPEROS_AUTOSTART_CONFIRMED = "hyperos_autostart_confirmed";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ActivityResultLauncher<Intent> overlayPermissionLauncher;
@@ -55,13 +57,12 @@ public final class MainActivity extends AppCompatActivity {
     private MaterialTextView rotationStatus;
     private MaterialTextView shizukuStatus;
     private MaterialTextView pillStatus;
-    private MaterialTextView usageAccessHelp;
     private MaterialTextView permissionsStatus;
     private MaterialButton overlayPermissionButton;
     private MaterialButton writePermissionButton;
     private MaterialButton usageAccessButton;
-    private MaterialButton batteryButton;
-    private MaterialButton appSettingsButton;
+    private MaterialButton batteryPermissionButton;
+    private MaterialButton autostartPermissionButton;
     private SwitchCompat autostartSwitch;
     private MaterialCardView permissionsCard;
     private MaterialCardView pillCard;
@@ -70,10 +71,11 @@ public final class MainActivity extends AppCompatActivity {
     private Shizuku.UserServiceArgs userServiceArgs;
     private IHyperRotateUserService userService;
     private boolean userServiceBinding;
+    /** The one privileged action waiting for Shizuku, if any. */
+    private enum Pending { NONE, ENABLE, PILL }
+    private Pending pending = Pending.NONE;
     private int pendingHiddenValue = -1;
-    private boolean pendingAccessSetup;
-    private boolean pendingEnableService;
-    private boolean pendingBatteryWhitelist;
+    private boolean awaitingAutostartReturn = false;
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener =
             () -> runOnUiThread(this::refreshShizukuStatus);
@@ -85,21 +87,16 @@ public final class MainActivity extends AppCompatActivity {
     private final Shizuku.OnRequestPermissionResultListener permissionResultListener =
             (requestCode, grantResult) -> {
                 if (requestCode != SHIZUKU_PERMISSION_REQUEST) return;
-                if (grantResult == PERMISSION_GRANTED
-                        && (pendingHiddenValue >= 0 || pendingAccessSetup
-                        || pendingEnableService || pendingBatteryWhitelist)) {
+                if (grantResult == PERMISSION_GRANTED && pending != Pending.NONE) {
                     bindPrivilegedService();
                 } else {
+                    Pending failed = pending;
+                    pending = Pending.NONE;
                     pendingHiddenValue = -1;
-                    pendingAccessSetup = false;
-                    boolean enable = pendingEnableService;
-                    boolean battery = pendingBatteryWhitelist;
-                    pendingEnableService = false;
-                    pendingBatteryWhitelist = false;
                     runOnUiThread(() -> {
                         toast(R.string.shizuku_permission_denied);
-                        if (enable) showManualEnableDialog();
-                        if (battery) showBatteryFallbackDialog();
+                        // Degrade to manual mode instead of dead-ending.
+                        if (failed == Pending.ENABLE) continueEnableManually();
                     });
                 }
             };
@@ -109,10 +106,8 @@ public final class MainActivity extends AppCompatActivity {
         public void onServiceConnected(ComponentName name, IBinder binder) {
             userService = IHyperRotateUserService.Stub.asInterface(binder);
             userServiceBinding = false;
-            if (pendingEnableService) executeEnableSetup();
-            else if (pendingBatteryWhitelist) executeBatteryWhitelist();
-            else if (pendingAccessSetup) executeAccessSetup();
-            else if (pendingHiddenValue >= 0) executePillChange();
+            if (pending == Pending.ENABLE) executeEnableSetup();
+            else if (pending == Pending.PILL) executePillChange();
         }
 
         @Override
@@ -152,6 +147,18 @@ public final class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (awaitingAutostartReturn) {
+            awaitingAutostartReturn = false;
+            Boolean granted = checkHyperOsAutostart();
+            if (granted == null) {
+                showAutostartConfirmDialog();
+            } else {
+                getPreferences().edit()
+                        .putBoolean(KEY_HYPEROS_AUTOSTART_CONFIRMED, granted).apply();
+                toast(granted ? R.string.hyperos_autostart_on
+                        : R.string.hyperos_autostart_still_off);
+            }
+        }
         refreshState();
     }
 
@@ -216,18 +223,28 @@ public final class MainActivity extends AppCompatActivity {
         overlayPermissionButton = button(R.string.overlay_permission);
         writePermissionButton = button(R.string.write_permission);
         usageAccessButton = button(R.string.usage_access_permission);
+        batteryPermissionButton = button(R.string.battery_permission);
+        autostartPermissionButton = button(R.string.hyperos_autostart_permission);
         addButton(manualSetup, overlayPermissionButton);
         addButton(manualSetup, writePermissionButton);
         addButton(manualSetup, usageAccessButton);
+        addButton(manualSetup, batteryPermissionButton);
+        addButton(manualSetup, autostartPermissionButton);
         overlayPermissionButton.setOnClickListener(view -> requestOverlayPermission());
         writePermissionButton.setOnClickListener(view -> requestWritePermission());
         usageAccessButton.setOnClickListener(view -> openUsageAccessSettings());
+        batteryPermissionButton.setOnClickListener(view -> openBatterySettings());
+        autostartPermissionButton.setOnClickListener(view -> openHyperOsAutostartSettings());
         permissions.addView(manualSetup, matchWrap());
         permissionsStatus = text("", 14, false);
         permissionsStatus.setVisibility(View.GONE);
         permissions.addView(permissionsStatus, matchWrap());
 
         LinearLayout pill = section(content, R.string.shizuku_section);
+        shizukuStatus = text("", 14, false);
+        pill.addView(shizukuStatus, matchWrap());
+        pillStatus = text("", 14, false);
+        pill.addView(pillStatus, matchWrap());
         LinearLayout pillActions = new LinearLayout(this);
         pillActions.setOrientation(LinearLayout.HORIZONTAL);
         pillActions.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -254,7 +271,7 @@ public final class MainActivity extends AppCompatActivity {
         autostartSwitch = new SwitchCompat(this);
         autostartSwitch.setText(R.string.autostart_title);
         autostartSwitch.setTextSize(15);
-        autostartSwitch.setChecked(getPreferences().getBoolean(KEY_AUTOSTART, false));
+        autostartSwitch.setChecked(getPreferences().getBoolean(KEY_AUTOSTART, true));
         LinearLayout.LayoutParams switchParams = matchWrap();
         switchParams.topMargin = dp(14);
         pill.addView(autostartSwitch, switchParams);
@@ -335,51 +352,34 @@ public final class MainActivity extends AppCompatActivity {
             refreshStateLater();
             return;
         }
-        if (!coreAccessGranted()) {
-            showAccessConfirmation();
-        } else {
-            startRotationServiceNow();
+        switch (currentState().enablePlan()) {
+            case START -> startRotationServiceNow();
+            case WARN_BACKGROUND -> showBackgroundWarning();
+            case SETUP_WITH_SHIZUKU -> showShizukuSetupDialog();
+            case SETUP_MANUALLY -> showManualSetupDialog();
         }
     }
 
-    private void showAccessConfirmation() {
+    /** One dialog, one choice: let Shizuku grant access, or do it manually. */
+    private void showShizukuSetupDialog() {
         new AlertDialog.Builder(this)
-                .setTitle(R.string.access_confirmation_title)
-                .setMessage(R.string.access_confirmation_message)
+                .setTitle(R.string.setup_title)
+                .setMessage(R.string.setup_shizuku_message)
                 .setNegativeButton(R.string.not_now, null)
-                .setPositiveButton(R.string.proceed, (dialog, which) -> {
-                    openShizukuApp();
-                    new android.os.Handler(getMainLooper()).postDelayed(
-                            this::enableRotationService, 900);
-                })
+                .setNeutralButton(R.string.continue_manually,
+                        (dialog, which) -> continueEnableManually())
+                .setPositiveButton(R.string.setup_with_shizuku,
+                        (dialog, which) -> enableWithShizuku())
                 .show();
     }
 
-    private void enableRotationService() {
-        try {
-            if (!Shizuku.pingBinder() || Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
-                showShizukuUnavailableDialog();
-                return;
-            }
-            pendingEnableService = true;
-            pendingHiddenValue = 1;
-            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
-                bindPrivilegedService();
-            } else {
-                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
-                toast(R.string.shizuku_permission_required);
-            }
-        } catch (Throwable exception) {
-            pendingEnableService = false;
-            pendingHiddenValue = -1;
-            showShizukuUnavailableDialog();
-        }
-    }
-
-    private void showShizukuUnavailableDialog() {
+    private void showManualSetupDialog() {
+        PermissionState.Shizuku shizuku = currentState().shizuku;
         new AlertDialog.Builder(this)
-                .setTitle(R.string.enable_without_shizuku_title)
-                .setMessage(R.string.enable_without_shizuku_message)
+                .setTitle(R.string.setup_title)
+                .setMessage(shizuku == PermissionState.Shizuku.TOO_OLD
+                        ? R.string.setup_shizuku_too_old_message
+                        : R.string.setup_manual_message)
                 .setNegativeButton(R.string.not_now, null)
                 .setNeutralButton(R.string.open_shizuku, (dialog, which) -> openShizukuDownload())
                 .setPositiveButton(R.string.continue_manually,
@@ -387,45 +387,45 @@ public final class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    private void showManualEnableDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.manual_enable_title)
-                .setMessage(R.string.manual_enable_message)
-                .setNegativeButton(R.string.not_now, null)
-                .setPositiveButton(R.string.continue_manually,
-                        (dialog, which) -> continueEnableManually())
-                .show();
+    private void enableWithShizuku() {
+        pending = Pending.ENABLE;
+        pendingHiddenValue = 1;
+        requestShizukuOrBind();
     }
 
+    /** Manual mode: open settings for the first missing permission only. */
     private void continueEnableManually() {
-        if (!Settings.canDrawOverlays(this)) {
-            requestOverlayPermission();
-            return;
+        switch (currentState().nextMissing()) {
+            case OVERLAY -> { toast(R.string.step_overlay); requestOverlayPermission(); }
+            case WRITE_SETTINGS -> { toast(R.string.step_write_settings); requestWritePermission(); }
+            case USAGE_ACCESS -> { toast(R.string.step_usage_access); openUsageAccessSettings(); }
+            case BATTERY, AUTOSTART -> showBackgroundWarning();
+            case NONE -> {
+                if (Settings.System.getInt(getContentResolver(),
+                        Settings.System.ACCELEROMETER_ROTATION, 1) != 0) {
+                    toast(R.string.rotation_lock_off);
+                } else {
+                    startRotationServiceNow();
+                }
+            }
         }
-        if (!Settings.System.canWrite(this)) {
-            requestWritePermission();
-            return;
-        }
-        if (!hasUsageAccess()) {
-            toast(R.string.usage_access_required);
-            openUsageAccessSettings();
-            return;
-        }
-        if (Settings.System.getInt(getContentResolver(),
-                Settings.System.ACCELEROMETER_ROTATION, 1) != 0) {
-            toast(R.string.rotation_lock_off);
-            return;
-        }
-        startRotationServiceNow();
     }
 
-    private void openShizukuApp() {
+    /** Ask Shizuku for permission if needed, otherwise bind the user service. */
+    private void requestShizukuOrBind() {
         try {
-            Intent launch = getPackageManager().getLaunchIntentForPackage(
-                    "moe.shizuku.privileged.api");
-            if (launch != null) startActivity(launch);
-        } catch (RuntimeException ignored) {
-            // The normal Shizuku availability checks below provide the fallback dialog.
+            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
+                bindPrivilegedService();
+            } else {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
+                toast(R.string.shizuku_permission_required);
+            }
+        } catch (Throwable exception) {
+            Pending failed = pending;
+            pending = Pending.NONE;
+            pendingHiddenValue = -1;
+            toast(R.string.shizuku_unavailable);
+            if (failed == Pending.ENABLE) continueEnableManually();
         }
     }
 
@@ -440,8 +440,8 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void executeEnableSetup() {
-        if (!pendingEnableService || userService == null) return;
-        pendingEnableService = false;
+        if (pending != Pending.ENABLE || userService == null) return;
+        pending = Pending.NONE;
         pendingHiddenValue = -1;
         IHyperRotateUserService service = userService;
         worker.execute(() -> {
@@ -452,7 +452,7 @@ public final class MainActivity extends AppCompatActivity {
             int batteryResult;
             try {
                 appOpsFailures = service.grantCoreAccess(getPackageName());
-                if (getPreferences().getBoolean(KEY_AUTOSTART, false)) {
+                if (getPreferences().getBoolean(KEY_AUTOSTART, true)) {
                     autoStartResult = service.tryEnableHyperOsAutoStart(getPackageName());
                 }
                 pillResult = service.setGestureLineHidden(1);
@@ -467,7 +467,7 @@ public final class MainActivity extends AppCompatActivity {
             }
             final int failures = appOpsFailures;
             final int autoStart = autoStartResult;
-            final boolean bootStartRequested = getPreferences().getBoolean(KEY_AUTOSTART, false);
+            final boolean bootStartRequested = getPreferences().getBoolean(KEY_AUTOSTART, true);
             final int pillExit = pillResult;
             final String currentPill = pillValue;
             final int batteryExit = batteryResult;
@@ -477,6 +477,9 @@ public final class MainActivity extends AppCompatActivity {
                 if (bootStartRequested) {
                     toast(autoStart == 0 ? R.string.hyperos_autostart_attempted
                             : R.string.hyperos_autostart_manual);
+                    if (autoStart == 0) {
+                        getPreferences().edit().putBoolean(KEY_HYPEROS_AUTOSTART_CONFIRMED, true).apply();
+                    }
                 }
                 if (pillExit != 0) {
                     new AlertDialog.Builder(this)
@@ -486,11 +489,11 @@ public final class MainActivity extends AppCompatActivity {
                             .setPositiveButton(R.string.continue_manually,
                                     (dialog, which) -> continueEnableManually())
                             .show();
-                } else if (failures != 0 && !coreAccessGranted()) {
-                    showManualEnableDialog();
+                } else if (failures != 0 && !currentState().coreGranted()) {
+                    continueEnableManually();
                 } else {
                     if (batteryExit != 0 && !isBatteryExempt()) {
-                        showBatteryFallbackDialog();
+                        showBackgroundWarning();
                     } else {
                         startRotationServiceNow();
                     }
@@ -499,8 +502,29 @@ public final class MainActivity extends AppCompatActivity {
         });
     }
 
-    private boolean coreAccessGranted() {
-        return Settings.canDrawOverlays(this) && Settings.System.canWrite(this) && hasUsageAccess();
+    /** Gather every permission fact once; all decisions read this. */
+    private PermissionState currentState() {
+        return new PermissionState(
+                Settings.canDrawOverlays(this),
+                Settings.System.canWrite(this),
+                hasUsageAccess(),
+                isBatteryExempt(),
+                getPreferences().getBoolean(KEY_HYPEROS_AUTOSTART_CONFIRMED, false),
+                shizukuState());
+    }
+
+    private PermissionState.Shizuku shizukuState() {
+        try {
+            if (!Shizuku.pingBinder()) return PermissionState.Shizuku.NOT_RUNNING;
+            if (Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
+                return PermissionState.Shizuku.TOO_OLD;
+            }
+            return Shizuku.checkSelfPermission() == PERMISSION_GRANTED
+                    ? PermissionState.Shizuku.READY
+                    : PermissionState.Shizuku.NOT_AUTHORIZED;
+        } catch (Throwable exception) {
+            return PermissionState.Shizuku.NOT_RUNNING;
+        }
     }
 
     private void requestOverlayPermission() {
@@ -571,127 +595,27 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void requestBatteryOptimization() {
-        if (isBatteryExempt()) {
-            toast(R.string.battery_exempt);
-            return;
-        }
-        try {
-            if (!Shizuku.pingBinder() || Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
-                showBatteryFallbackDialog();
-                return;
-            }
-            pendingBatteryWhitelist = true;
-            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
-                bindPrivilegedService();
-            } else {
-                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
-                toast(R.string.shizuku_permission_required);
-            }
-        } catch (Throwable exception) {
-            pendingBatteryWhitelist = false;
-            showBatteryFallbackDialog();
-        }
-    }
-
-    private void executeBatteryWhitelist() {
-        if (!pendingBatteryWhitelist || userService == null) return;
-        pendingBatteryWhitelist = false;
-        IHyperRotateUserService service = userService;
-        worker.execute(() -> {
-            int result;
-            try {
-                result = service.whitelistBatteryApp(getPackageName());
-            } catch (Exception exception) {
-                result = 1;
-            }
-            final int exitCode = result;
-            new android.os.Handler(getMainLooper()).postDelayed(() -> {
-                refreshBatteryState();
-                if (exitCode == 0 && isBatteryExempt()) toast(R.string.battery_exempt);
-                else showBatteryFallbackDialog();
-            }, 400);
-        });
-    }
-
-    private void showBatteryFallbackDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.battery_manual_title)
-                .setMessage(R.string.battery_manual_message)
-                .setNegativeButton(R.string.not_now, null)
-                .setPositiveButton(R.string.open_settings, (dialog, which) -> openBatterySettings())
-                .show();
-    }
-
     private boolean isBatteryExempt() {
         PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
         return powerManager != null && powerManager.isIgnoringBatteryOptimizations(getPackageName());
     }
 
-    private void refreshBatteryState() {
-        if (batteryButton != null) {
-            batteryButton.setText(isBatteryExempt()
-                    ? R.string.battery_exempt : R.string.battery_not_exempt);
-        }
-    }
-
     private void requestPillChange(int hidden) {
-        pendingHiddenValue = hidden;
-        try {
-            if (!Shizuku.pingBinder()) {
-                pendingHiddenValue = -1;
-                toast(R.string.shizuku_unavailable);
-                return;
+        switch (shizukuState()) {
+            case NOT_RUNNING -> toast(R.string.shizuku_unavailable);
+            case TOO_OLD -> toast(R.string.shizuku_too_old);
+            case READY, NOT_AUTHORIZED -> {
+                pending = Pending.PILL;
+                pendingHiddenValue = hidden;
+                requestShizukuOrBind();
             }
-            if (Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
-                pendingHiddenValue = -1;
-                toast(R.string.shizuku_too_old);
-                return;
-            }
-            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
-                bindPrivilegedService();
-            } else {
-                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
-                toast(R.string.shizuku_permission_required);
-            }
-        } catch (Throwable exception) {
-            pendingHiddenValue = -1;
-            toast(R.string.operation_failed);
-        }
-    }
-
-    private void requestAccessSetup() {
-        pendingAccessSetup = true;
-        try {
-            if (!Shizuku.pingBinder()) {
-                pendingAccessSetup = false;
-                toast(R.string.quick_access_unavailable);
-                return;
-            }
-            if (Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
-                pendingAccessSetup = false;
-                toast(R.string.shizuku_too_old);
-                return;
-            }
-            if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
-                bindPrivilegedService();
-            } else {
-                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST);
-                toast(R.string.shizuku_permission_required);
-            }
-        } catch (Throwable exception) {
-            pendingAccessSetup = false;
-            toast(R.string.operation_failed);
         }
     }
 
     private void bindPrivilegedService() {
-        if (pendingHiddenValue < 0 && !pendingAccessSetup
-                && !pendingEnableService && !pendingBatteryWhitelist) return;
+        if (pending == Pending.NONE) return;
         if (userService != null) {
-            if (pendingEnableService) executeEnableSetup();
-            else if (pendingBatteryWhitelist) executeBatteryWhitelist();
-            else if (pendingAccessSetup) executeAccessSetup();
+            if (pending == Pending.ENABLE) executeEnableSetup();
             else executePillChange();
             return;
         }
@@ -701,50 +625,12 @@ public final class MainActivity extends AppCompatActivity {
             Shizuku.bindUserService(userServiceArgs, userServiceConnection);
         } catch (Throwable exception) {
             userServiceBinding = false;
+            Pending failed = pending;
+            pending = Pending.NONE;
             pendingHiddenValue = -1;
-            pendingAccessSetup = false;
-            boolean enable = pendingEnableService;
-            boolean battery = pendingBatteryWhitelist;
-            pendingEnableService = false;
-            pendingBatteryWhitelist = false;
-            toast(R.string.operation_failed);
-            if (enable) showManualEnableDialog();
-            if (battery) showBatteryFallbackDialog();
+            toast(R.string.shizuku_unavailable);
+            if (failed == Pending.ENABLE) continueEnableManually();
         }
-    }
-
-    private void executeAccessSetup() {
-        if (!pendingAccessSetup || userService == null) return;
-        pendingAccessSetup = false;
-        final IHyperRotateUserService service = userService;
-        worker.execute(() -> {
-            int failures;
-            int autoStartResult = 0;
-            boolean bootStartRequested = getPreferences().getBoolean(KEY_AUTOSTART, false);
-            try {
-                failures = service.grantCoreAccess(getPackageName());
-                if (bootStartRequested) {
-                    autoStartResult = service.tryEnableHyperOsAutoStart(getPackageName());
-                }
-            } catch (Exception exception) {
-                failures = 7;
-                autoStartResult = 1;
-            }
-            final int result = failures;
-            final int autoStart = autoStartResult;
-            final boolean bootStart = bootStartRequested;
-            runOnUiThread(() -> {
-                refreshState();
-                if (result != 0) {
-                    toast(R.string.quick_access_partial);
-                } else if (bootStart) {
-                    toast(autoStart == 0 ? R.string.hyperos_autostart_attempted
-                            : R.string.hyperos_autostart_manual);
-                } else {
-                    toast(R.string.quick_access_success);
-                }
-            });
-        });
     }
 
     private void executePillChange() {
@@ -783,18 +669,19 @@ public final class MainActivity extends AppCompatActivity {
 
     private void refreshState() {
         if (serviceButton == null) return;
-        boolean overlayGranted = Settings.canDrawOverlays(this);
-        boolean writeGranted = Settings.System.canWrite(this);
-        setPermissionButton(overlayPermissionButton, R.string.overlay_permission, overlayGranted);
-        setPermissionButton(writePermissionButton, R.string.write_permission, writeGranted);
-        boolean usageAccessGranted = hasUsageAccess();
-        setPermissionButton(usageAccessButton, R.string.usage_access_permission,
-                usageAccessGranted);
-        boolean accessGranted = overlayGranted && writeGranted && usageAccessGranted;
-        manualSetup.setVisibility(accessGranted ? View.GONE : View.VISIBLE);
-        permissionsStatus.setVisibility(accessGranted ? View.VISIBLE : View.GONE);
-        if (accessGranted) permissionsStatus.setText(R.string.all_permissions_granted);
-        reorderSetupCards(accessGranted);
+        PermissionState state = currentState();
+        setPermissionButton(overlayPermissionButton, R.string.overlay_permission, state.overlay);
+        setPermissionButton(writePermissionButton, R.string.write_permission, state.writeSettings);
+        setPermissionButton(usageAccessButton, R.string.usage_access_permission, state.usageAccess);
+        setPermissionButton(batteryPermissionButton, R.string.battery_permission, state.batteryExempt);
+        setPermissionButton(autostartPermissionButton, R.string.hyperos_autostart_permission,
+                state.autostartConfirmed);
+
+        boolean allGranted = state.allGranted();
+        manualSetup.setVisibility(allGranted ? View.GONE : View.VISIBLE);
+        permissionsStatus.setVisibility(allGranted ? View.VISIBLE : View.GONE);
+        if (allGranted) permissionsStatus.setText(R.string.all_permissions_granted);
+        reorderSetupCards(allGranted);
 
         boolean running = RotationService.isRunning();
         serviceButton.setText(running ? R.string.disable_rotation : R.string.enable_rotation);
@@ -802,11 +689,108 @@ public final class MainActivity extends AppCompatActivity {
         boolean rotationLocked = Settings.System.getInt(getContentResolver(),
                 Settings.System.ACCELEROMETER_ROTATION, 1) == 0;
         rotationStatus.setText(rotationLocked ? R.string.rotation_lock_on : R.string.rotation_lock_off);
-        refreshBatteryState();
         if (autostartSwitch != null) {
-            autostartSwitch.setChecked(getPreferences().getBoolean(KEY_AUTOSTART, false));
+            autostartSwitch.setChecked(getPreferences().getBoolean(KEY_AUTOSTART, true));
         }
-        refreshShizukuStatus();
+        refreshShizukuStatus(state.shizuku);
+    }
+
+    private boolean isHyperOsAutostartGrantedOrConfirmed() {
+        Boolean granted = checkHyperOsAutostart();
+        if (granted != null) {
+            getPreferences().edit()
+                    .putBoolean(KEY_HYPEROS_AUTOSTART_CONFIRMED, granted).apply();
+            return granted;
+        }
+        return getPreferences().getBoolean(KEY_HYPEROS_AUTOSTART_CONFIRMED, false);
+    }
+
+    /**
+     * HyperOS stores autostart as MIUI app-op 10008 (OP_AUTO_START).
+     * Returns null when the hidden op cannot be read on this build.
+     */
+    private Boolean checkHyperOsAutostart() {
+        try {
+            AppOpsManager appOps = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
+            if (appOps == null) return null;
+            int uid = getApplicationInfo().uid;
+            Object mode = AppOpsManager.class
+                    .getMethod("checkOpNoThrow", int.class, int.class, String.class)
+                    .invoke(appOps, 10008, uid, getPackageName());
+            if (!(mode instanceof Integer)) return null;
+            return (Integer) mode == AppOpsManager.MODE_ALLOWED;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private void openHyperOsAutostartSettings() {
+        // Explain first, then open the HyperOS screen.
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.hyperos_autostart_permission)
+                .setMessage(R.string.hyperos_autostart_confirm_message)
+                .setNegativeButton(R.string.not_now, null)
+                .setPositiveButton(R.string.open_settings, (dialog, which) ->
+                        launchHyperOsAutostartSettings())
+                .show();
+    }
+
+    private void launchHyperOsAutostartSettings() {
+        awaitingAutostartReturn = true;
+        Intent intent = new Intent();
+        try {
+            intent.setComponent(new ComponentName("com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+            startActivity(intent);
+        } catch (Exception e1) {
+            try {
+                intent = new Intent("miui.intent.action.OP_AUTO_START");
+                intent.addCategory(Intent.CATEGORY_DEFAULT);
+                startActivity(intent);
+            } catch (Exception e2) {
+                try {
+                    intent = new Intent();
+                    intent.setComponent(new ComponentName("com.miui.securitycenter",
+                            "com.miui.powercenter.autostart.AutoStartManagementActivity"));
+                    startActivity(intent);
+                } catch (Exception e3) {
+                    awaitingAutostartReturn = false;
+                    openAppDetailsSettings();
+                    return;
+                }
+            }
+        }
+    }
+
+    private void showAutostartConfirmDialog() {
+        // Android cannot read this HyperOS switch: ask, don't assume.
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.hyperos_autostart_permission)
+                .setMessage(R.string.hyperos_autostart_done_message)
+                .setNegativeButton(R.string.not_yet, null)
+                .setPositiveButton(R.string.done, (dialog, which) -> {
+                    getPreferences().edit()
+                            .putBoolean(KEY_HYPEROS_AUTOSTART_CONFIRMED, true).apply();
+                    refreshState();
+                })
+                .show();
+    }
+
+    /** Core works; battery/autostart may kill it in background. Warn once. */
+    private void showBackgroundWarning() {
+        PermissionState state = currentState();
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.background_warning_title)
+                .setMessage(!state.batteryExempt
+                        ? R.string.background_warning_battery
+                        : R.string.background_warning_autostart)
+                .setNegativeButton(R.string.proceed_anyway,
+                        (dialog, which) -> startRotationServiceNow())
+                .setPositiveButton(R.string.configure_now, (dialog, which) -> {
+                    if (!state.batteryExempt) openBatterySettings();
+                    else openHyperOsAutostartSettings();
+                })
+                .show();
     }
 
     private void reorderSetupCards(boolean accessGranted) {
@@ -838,20 +822,17 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void refreshShizukuStatus() {
+        refreshShizukuStatus(shizukuState());
+    }
+
+    private void refreshShizukuStatus(PermissionState.Shizuku shizuku) {
         if (shizukuStatus == null) return;
-        try {
-            if (!Shizuku.pingBinder()) {
-                shizukuStatus.setText(R.string.shizuku_unavailable);
-            } else if (Shizuku.isPreV11() || Shizuku.getVersion() < 10) {
-                shizukuStatus.setText(R.string.shizuku_too_old);
-            } else if (Shizuku.checkSelfPermission() == PERMISSION_GRANTED) {
-                shizukuStatus.setText(R.string.shizuku_ready);
-            } else {
-                shizukuStatus.setText(R.string.shizuku_permission_needed);
-            }
-        } catch (Throwable exception) {
-            shizukuStatus.setText(R.string.shizuku_unavailable);
-        }
+        shizukuStatus.setText(switch (shizuku) {
+            case NOT_RUNNING -> R.string.shizuku_unavailable;
+            case TOO_OLD -> R.string.shizuku_too_old;
+            case NOT_AUTHORIZED -> R.string.shizuku_permission_needed;
+            case READY -> R.string.shizuku_ready;
+        });
     }
 
     private void updatePillStatus(String value) {
